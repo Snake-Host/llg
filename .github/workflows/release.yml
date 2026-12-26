@@ -1,0 +1,61 @@
+name: CI and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate legacy launchers and server scripts
+        run: |
+          python3 -m py_compile client/linux/throne-udpspeeder
+          bash -n client/linux/setup-linux.sh rust/build.sh server/vps-start.sh \
+            server/LossLessGaming/udpspeeder/container-start.sh \
+            server/LossLessGaming/wg-easy/entrypoint.sh
+      - name: Check and test Rust project
+        working-directory: rust
+        run: |
+          cargo check --locked
+          cargo test --locked
+
+  build-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install Windows cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+          cargo install cargo-xwin --locked
+      - name: Build Linux and Windows binaries
+        run: ./rust/build.sh
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum llg-linux-x86_64 llg-windows-x86_64.exe > SHA256SUMS
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/llg-linux-x86_64
+            dist/llg-windows-x86_64.exe
+            dist/SHA256SUMS
+            dist/README.md
+            VERSIONS.txt

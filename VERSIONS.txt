@@ -1,0 +1,15 @@
+LossLessGaming (LLG) v0.1.0 bundled payload hashes
+Generated: 2026-12-26 09:02 UTC
+
+ace973210d88cd029b5417b6e9d0de7c868d312d9a0b1a78b5fca03668ca5ef4  client/config/throne-template.db
+9a9ae4495873f3f1d203a243b085ef7304ccbd1088889a9573efcfb7bb5c4089  client/windows/Throne/Throne.exe
+3d704cbe748a1deefd2c07a17b2485fcd2d0ed751941d7d53f1cbd820b499bed  client/windows/Throne/ThroneCore.exe
+416933f908df2ce8638f7122754c6c744403fb9189f2640cdeb13f89072ea010  client/windows/Throne/updater.exe
+605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2  client/windows/Throne/libcronet.dll
+605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2  client/windows/bin/libcronet.dll
+2494408a81c5d6dbd0cbba7afe8f7dd1a87e951516b3d10ad5e437f912aa5cc5  client/windows/bin/speederv2.exe
+60b7336156e510111d69ebe58a82d3cef4f96450ee1c4aa65927bd2c4bf4f663  client/windows/bin/sing-box.exe
+12fcfacba589ec810d824688074c7b5065e0f117378fc5a50a3816a9dc158b18  client/windows/bin/sqlite3.exe
+0f4b6dcab1d9cccab7ec484ab7b645873ae749f16fe4f4e189d000ce8148e812  client/linux/bin/speederv2
+15485fd8e3a5fe0f6327295adcd6b6f8dfbd3304e9559705fa4fe2265e4698aa  client/linux/bin/sing-box
+139db5d51d7eb0a18c67647949a1ad26d912c29156f194f9e47aaef8876e8849  server/LossLessGaming/udpspeeder/udpspeeder-20261202.0.tar.gz

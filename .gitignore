@@ -1,0 +1,20 @@
+# Generated release archive exceeds GitHub's 100 MB file limit
+LossLessGaming.zip
+LossLessGaming.zip.sha256
+
+# Secrets and runtime-generated state (never commit)
+wireguard.conf
+client/config/wireguard.conf
+client/config/endpoint.json
+client/config/*.db-wal
+client/config/*.db-shm
+client/windows/llg-wg.conf
+client/windows/run-throne-admin-error.log
+server/LossLessGaming/wg-easy/etc_wireguard/
+
+# Rust single-binary build outputs
+/rust/target/
+/dist/*
+!/dist/README.md
+!/dist/images/
+!/dist/images/**

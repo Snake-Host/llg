@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Portable Throne Extra Core launcher for Linux/macOS.
+
+Usage: throne-udpspeeder <client-tier> <server-tier>
+  client-tier selects the client-side FEC value (C0..C7).
+  server-tier selects the VPS UDPspeeder port (T0..T7).
+A single argument Cn/Tn means client Cn + server Tn.
+
+Starts speederv2 and a placeholder local SOCKS server for Throne Extra Core.
+WireGuard is provided in kernelspace by Throne native profile llg-wg.
+All paths are resolved relative to this portable bundle.
+"""
+import ctypes
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+LOCAL_LISTEN = "127.0.0.1:3333"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLIENT_DIR = os.path.dirname(HERE)
+BUNDLE_DIR = os.path.dirname(CLIENT_DIR)
+CONFIG_PATH = os.path.join(CLIENT_DIR, "config", "dummy-socks.json")
+ENDPOINT_PATH = os.path.join(CLIENT_DIR, "config", "endpoint.json")
+
+
+def _vps_addr():
+    env_addr = os.environ.get("UDPSPEEDER_VPS_ADDR")
+    if env_addr:
+        return env_addr
+    try:
+        with open(ENDPOINT_PATH, "r", encoding="utf-8") as f:
+            addr = json.load(f).get("vps_addr")
+            if addr:
+                return str(addr)
+    except Exception:
+        pass
+    return None
+
+
+def _find_binary(name):
+    bundled = os.path.join(HERE, "bin", name)
+    if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
+        return bundled
+    for prefix in ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"):
+        candidate = os.path.join(prefix, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+CLIENT_FEC = {
+    "C0": "1:0",
+    "C1": "1:1",
+    "C2": "1:5",
+    "C3": "1:10",
+    "C4": "1:20",
+    "C5": "1:50",
+    "C6": "1:100",
+    "C7": "1:200",
+}
+SERVER_PORT = {
+    "T0": "33820",
+    "T1": "33821",
+    "T2": "33822",
+    "T3": "33823",
+    "T4": "33824",
+    "T5": "33825",
+    "T6": "33826",
+    "T7": "33827",
+}
+
+_libc = None
+try:
+    _libc = ctypes.CDLL("libc.so.6", use_errno=True)
+except OSError:
+    _libc = None
+_PR_SET_PDEATHSIG = 1
+
+
+def _child_setup():
+    # On Linux, make children die if Throne kills this launcher.
+    if _libc is not None:
+        try:
+            _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
+        except Exception:
+            pass
+
+
+def _stop(procs):
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+    deadline = time.monotonic() + 1.0
+    for p in procs:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            p.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            pass
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+
+
+def _normalize_client_tier(value):
+    if value in CLIENT_FEC:
+        return value
+    # Backward-compatible alias: Tn as client argument means Cn.
+    if len(value) == 2 and value[0] == "T" and ("C" + value[1]) in CLIENT_FEC:
+        return "C" + value[1]
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) == 1:
+        client_tier = _normalize_client_tier(args[0])
+        if client_tier is None:
+            print("throne-udpspeeder: usage: <client-tier C0..C7> <server-tier T0..T7>", file=sys.stderr)
+            return 2
+        server_tier = "T" + client_tier[1:]
+    elif len(args) == 2:
+        client_tier = _normalize_client_tier(args[0])
+        server_tier = args[1]
+        if client_tier is None or server_tier not in SERVER_PORT:
+            print("throne-udpspeeder: usage: <client-tier C0..C7> <server-tier T0..T7>", file=sys.stderr)
+            return 2
+    else:
+        print("throne-udpspeeder: usage: <client-tier C0..C7> <server-tier T0..T7>", file=sys.stderr)
+        return 2
+
+    speederv2 = _find_binary("speederv2")
+    sing_box = _find_binary("sing-box")
+    if not speederv2 or not sing_box:
+        print("throne-udpspeeder: speederv2 and sing-box binaries not found", file=sys.stderr)
+        return 1
+    if not os.path.isfile(CONFIG_PATH):
+        print(f"throne-udpspeeder: missing config: {CONFIG_PATH}", file=sys.stderr)
+        return 1
+
+    fec = CLIENT_FEC[client_tier]
+    vps_port = SERVER_PORT[server_tier]
+    vps_addr = _vps_addr()
+    if not vps_addr:
+        print(
+            "throne-udpspeeder: VPS address is not configured; run setup first "
+            "or set UDPSPEEDER_VPS_ADDR",
+            file=sys.stderr,
+        )
+        return 1
+    speed_cmd = [
+        speederv2, "-c",
+        "-l", LOCAL_LISTEN,
+        "-r", f"{vps_addr}:{vps_port}",
+        "--mode", "1", "-f", fec, "--disable-obscure", "--mtu", "1480",
+    ]
+    socks_cmd = [sing_box, "run", "-c", CONFIG_PATH]
+
+    print(
+        f"throne-udpspeeder: client={client_tier} fec={fec} "
+        f"server={server_tier} -> {vps_addr}:{vps_port}",
+        flush=True,
+    )
+
+    procs = []
+    try:
+        speed = subprocess.Popen(speed_cmd, preexec_fn=_child_setup)
+        procs.append(speed)
+        socks = subprocess.Popen(socks_cmd, preexec_fn=_child_setup)
+        procs.append(socks)
+    except Exception as exc:
+        print(f"throne-udpspeeder: failed to start children: {exc}", file=sys.stderr)
+        _stop(procs)
+        return 1
+
+    def handle_signal(signum, frame):
+        _stop(procs)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    while speed.poll() is None and socks.poll() is None:
+        time.sleep(0.2)
+
+    _stop(procs)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
