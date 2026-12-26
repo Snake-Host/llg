@@ -84,6 +84,10 @@ llg/
   VERSIONS.txt     SHA-256 hashes of bundled payloads
 ```
 
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Contributor License Agreement](CLA.md) before submitting a pull request. By submitting a contribution, you agree that your work will remain available under the AGPL-3.0-or-later and grant the maintainer the right to also distribute it under a separate commercial license.
+
 ## Security
 
 Never commit your own `wireguard.conf`, `endpoint.json`, `llg-wg.conf`, Throne runtime databases, or server WireGuard state. They contain private keys and credentials. The template database in this repository is scrubbed and contains no real keys. See [Security and Key Rotation](https://github.com/Snake-Host/llg/wiki/Security-and-Key-Rotation).
