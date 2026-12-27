@@ -31,7 +31,7 @@ The test suite covers manifest validation, SHA-256 verification, archive extract
 Linux runtime dependencies are pinned in `client/runtime-manifest.json` (compiled into the binary):
 
 - `throne` — upstream Linux amd64 zip (pinned version + SHA-256)
-- `speederv2` — LLG release asset built from the in-repo UDPspeeder source tarball
+- `speederv2` — upstream Linux amd64 release tar.gz (pinned version + SHA-256)
 - `sing-box` — upstream Linux amd64 tar.gz (pinned version + SHA-256)
 
 Users install/update these through the GUI; `llg setup` does the same from the terminal.
@@ -41,12 +41,11 @@ Users install/update these through the GUI; `llg setup` does the same from the t
 On a `v*` tag, `.github/workflows/release.yml`:
 
 1. Runs the check job (`cargo check --locked`, `cargo test --locked`, script syntax checks).
-2. Builds `speederv2` from `server/LossLessGaming/udpspeeder/udpspeeder-20261202.0.tar.gz`, packages `dist/llg-speederv2-linux-x86_64.tar.gz`, and patches its SHA-256 into `client/runtime-manifest.json`.
-3. Builds the Linux and Windows LLG binaries with the patched manifest embedded.
-4. Publishes `llg-speederv2-linux-x86_64.tar.gz` and `client/runtime-manifest.json` to the rolling `runtime` release tag (created/updated by CI).
-5. Publishes `llg-linux-x86_64`, `llg-windows-x86_64.exe`, `SHA256SUMS`, `dist/README.md`, and `VERSIONS.txt` to the version release.
+2. Builds the Linux and Windows LLG binaries with the embedded runtime manifest.
+3. Publishes `client/runtime-manifest.json` to the rolling `runtime` release tag (created/updated by CI) so the GUI's "Check for updates" can fetch it.
+4. Publishes `llg-linux-x86_64`, `llg-windows-x86_64.exe`, `SHA256SUMS`, `dist/README.md`, and `VERSIONS.txt` to the version release.
 
-The checked-in manifest's `speederv2` URL points at `https://github.com/snake-host/llg/releases/download/runtime/llg-speederv2-linux-x86_64.tar.gz`; the `runtime` release must contain that asset for first-run downloads to succeed.
+The checked-in manifest points `throne`, `speederv2`, and `sing-box` at their pinned upstream release archives, so first-run downloads work without any extra LLG-hosted binary assets.
 
 ## Repository layout
 

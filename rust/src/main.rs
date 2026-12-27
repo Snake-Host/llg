@@ -936,8 +936,11 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let (speed_path, sing_path) = {
         let missing = || "missing speederv2/sing-box; run `llg setup` or open the LLG app".to_string();
-        let speed = deps::component_exe(layout, "speederv2", "speederv2").ok_or_else(missing)?;
-        let sing = deps::component_exe(layout, "sing-box", "sing-box").ok_or_else(missing)?;
+        let manifest = manifest::Manifest::embedded()?;
+        let speed = deps::component_primary_exe(layout, &manifest, "speederv2")
+            .ok_or_else(missing)?;
+        let sing = deps::component_primary_exe(layout, &manifest, "sing-box")
+            .ok_or_else(missing)?;
         (speed, sing)
     };
     #[cfg(not(target_os = "linux"))]

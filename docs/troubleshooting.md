@@ -19,7 +19,7 @@ Run `llg` from a terminal in your desktop session and read the error. Make sure 
 **"Set up LLG" or "Check for updates" fails**
 - First run needs internet access to download the pinned dependencies.
 - A failed download or SHA-256 mismatch is reported in the window; click the button again to retry. The previous working version is kept.
-- If you see a 404 for `speederv2`, the LLG `runtime` release asset has not been published for this build yet.
+- "Check for updates" needs the LLG `runtime` release manifest to exist; before the first tagged release it reports that it could not check, while **Set up LLG** uses the manifest built into the app.
 
 **Throne will not start / tunnel permission errors**
 LLG launches Throne as your normal user and never runs `sudo` for you. TUN mode needs permission to manage TUN/WireGuard interfaces on your system (for example a system-level WireGuard/TUN requirement or capability). Check Throne's error message; grant the needed permission according to your distro, or install the missing kernel WireGuard tools package. See [Linux client](linux-client.md).

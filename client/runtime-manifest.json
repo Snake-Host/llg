@@ -13,11 +13,11 @@
     "speederv2": {
       "version": "20261202.0",
       "urls": [
-        "https://github.com/snake-host/llg/releases/download/runtime/llg-speederv2-linux-x86_64.tar.gz"
+        "https://github.com/wangyu-/UDPspeeder/releases/download/20261202.0/speederv2_amd64.tar.gz"
       ],
-      "sha256": "27c342849a2bd6b8bf78e96e520df72ab72a6c00a4effc6607fcc69b8d1d48ce",
+      "sha256": "da73f898e7692f2411aaafa1dac770928ce57bce34d8d8ff8c266d3cfc6c4b2e",
       "archive": "targz",
-      "paths": ["speederv2"]
+      "paths": ["speederv2_amd64"]
     },
     "sing-box": {
       "version": "1.14.11",

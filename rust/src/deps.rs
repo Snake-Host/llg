@@ -80,6 +80,23 @@ pub fn component_exe(layout: &Layout, name: &str, rel: &str) -> Option<PathBuf> 
     }
 }
 
+pub fn component_primary_exe(
+    layout: &Layout,
+    manifest: &Manifest,
+    name: &str,
+) -> Option<PathBuf> {
+    let component = manifest.components.get(name)?;
+    if installed_version(layout, name).as_deref() != Some(component.version.as_str()) {
+        return None;
+    }
+    let dir = component_dir(layout, name, &component.version);
+    component
+        .paths
+        .iter()
+        .map(|rel| dir.join(rel))
+        .find(|path| path.is_file())
+}
+
 pub fn is_ready(layout: &Layout, name: &str, component: &Component) -> bool {
     if installed_version(layout, name).as_deref() != Some(component.version.as_str()) {
         return false;
@@ -806,6 +823,27 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
+    }
+
+    #[test]
+    fn component_primary_exe_uses_manifest_paths() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let bytes = tar_gz_bytes(&[("speederv2_amd64", b"bin")]);
+        let archive = tmp.path().join("a.tar.gz");
+        fs::write(&archive, &bytes).unwrap();
+        let comp = component("1.0", ArchiveKind::TarGz, &bytes, "speederv2_amd64");
+        install_from_archive(&layout, "speederv2", &comp, &archive, &mut |_| {}).unwrap();
+        let mut manifest = Manifest {
+            schema: 1,
+            components: BTreeMap::new(),
+        };
+        manifest.components.insert("speederv2".to_string(), comp);
+        assert_eq!(
+            component_primary_exe(&layout, &manifest, "speederv2"),
+            Some(component_dir(&layout, "speederv2", "1.0").join("speederv2_amd64"))
+        );
+        assert!(component_primary_exe(&layout, &manifest, "missing").is_none());
     }
 
     #[test]
