@@ -6,7 +6,7 @@ I tried many options to fix it: routing my traffic through a plain VPN using Wir
 
 After more research, I found that routing my PC's traffic through an external VPS outside the country, and applying UDPspeeder between my PC and that VPS, greatly improved the packet loss problem. The VPS also needs to be as close as possible to keep latency low.
 
-That setup solved the problem for me, but it was fiddly to assemble and share. LLG packages it into one launcher: it sets up the WireGuard tunnel, the UDPspeeder FEC tiers, and Throne routing for only the selected games and apps, so my friends can use the same fix without rebuilding everything from scratch.
+That setup solved the problem for me, but it was fiddly to assemble and share. LLG packages it into one launcher: it sets up the WireGuard tunnel, the UDPspeeder FEC tiers, and per-app routing for only the selected games and apps, so my friends can use the same fix without rebuilding everything from scratch.
 
 ## What this means for you
 

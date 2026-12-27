@@ -1,8 +1,8 @@
 # LossLessGaming (LLG)
 
-LLG is a portable **WireGuard + UDPspeeder (FEC)** launcher that reduces packet loss for selected games and apps while every other app keeps using your normal internet connection.
+LLG is a portable **WireGuard + UDPspeeder (FEC)** client that reduces packet loss for selected games and apps while every other app keeps using your normal internet connection.
 
-It ships a Rust client for Linux and Windows. The self-hostable VPS server stack (wg-easy + UDPspeeder) lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server).
+It ships a native Rust client for Linux and Windows. The self-hostable VPS server stack (wg-easy + UDPspeeder) lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server).
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE) [![Commercial license available](https://img.shields.io/badge/license-commercial%20available-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -10,13 +10,12 @@ It ships a Rust client for Linux and Windows. The self-hostable VPS server stack
 
 ## What it does
 
-- Routes only selected apps (CS2, Firefox by default) through your WireGuard tunnel; everything else stays Direct.
-- Uses **kernel WireGuard** on Windows and Linux for fast, native crypto.
-- Adds optional **Forward Error Correction (FEC)** with UDPspeeder (`speederv2`) to recover from packet loss without waiting for retransmission.
-- Lets you tune upload (`C0..C7`) and download (`S0..S7`) protection independently — pick both tiers from the GUI and **Start Throne** auto-starts the chosen profile.
-- Add or remove routed apps from the GUI (running-process picker or browse for executable) on Linux and Windows without editing Throne, and use **Stop Throne** to close Throne cleanly.
-- Runs from one downloadable binary — the GUI downloads and verifies portable Throne, UDPspeeder, and sing-box into LLG's own folder (Windows also installs WireGuard for Windows and scoped firewall rules automatically); no manual Throne install and no terminal needed.
-- No Python or PowerShell launcher required.
+- Routes only selected apps (CS2 and Firefox by default) through your WireGuard tunnel; everything else stays Direct.
+- Runs the routing engine itself with `sing-box` TUN + process rules, `speederv2` for FEC, and **kernel WireGuard** on Windows (the `llg-wg` tunnel service). On Linux, `sing-box` uses a WireGuard endpoint to the local `speederv2` process.
+- Lets you tune upload (`C0..C7`) and download (`T0..T7`) FEC independently from the GUI — **Start LLG** starts the selected tier and **Stop LLG** stops everything cleanly.
+- Add or remove routed apps from the GUI (running-process picker or browse for executable) on Linux and Windows, matched by **Program name** or **Exact path**.
+- Runs from one downloadable binary. The client downloads and verifies portable `speederv2` and `sing-box` into LLG's own folder; Windows also installs WireGuard for Windows and scoped firewall rules automatically. No profile database or external scripting runtime is needed.
+- Writes local, redacted rolling logs and lets you export a diagnostics zip with **Export diagnostics...** or `llg diagnostics export`. Nothing is uploaded automatically.
 
 ## Quick start
 
@@ -26,33 +25,47 @@ You need your own WireGuard client config named **`wireguard.conf`**. It is not 
 
 1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
 2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**.
-3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start Throne** — Throne opens on that `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Use **Stop Throne** in the LLG window to stop and close it.
+3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start LLG**. Use **Stop LLG** in the LLG window (or close the window) to stop.
+4. If the tunnel cannot open, grant network capability to the installed `sing-box` binary as described in [Linux client](docs/linux-client.md); LLG never elevates itself.
 
-Step-by-step with screenshots: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
+Step-by-step: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
 
 ### Windows (GUI, requires Administrator)
 
-1. Double-click `llg-windows-x86_64.exe` and accept the UAC prompt (LLG GUI opens as Administrator).
+1. Double-click `llg-windows-x86_64.exe` and accept the UAC prompt (LLG requests Administrator for the GUI).
 2. In the **LossLessGaming** window, click **Set up LLG** to download and verify portable dependencies, install WireGuard for Windows if missing, and add component firewall allow rules, then **Import wireguard.conf...**.
-3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start Throne** — LLG prepares the `llg-wg` kernel tunnel and Throne opens on that `Cx-Sy` profile and auto-starts it. Use **Stop Throne** to close Throne and remove the tunnel service.
+3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start LLG** — LLG prepares the `llg-wg` kernel tunnel, `speederv2`, and `sing-box`. Use **Stop LLG** to stop everything and remove the `llg-wg` tunnel service.
 
 Details: [Windows client guide](docs/windows-client.md).
 
+### CLI fallback
+
+```bash
+llg setup [--wg-config PATH]   # Download deps, install firewall/WireGuard as needed, import config
+llg run                        # Start LLG in the foreground (Ctrl+C stops it)
+llg stop                       # Stop running LLG components and remove llg-wg
+llg status                     # Read-only overview of deps/config/settings/runtime
+llg diagnostics export [PATH]  # Write a redacted diagnostics zip
+llg --help | --version
+```
+
+With no arguments, `llg` opens the GUI. On Linux, use the CLI in a headless session. On Windows, `setup`, `run`, and `stop` request Administrator via UAC; `status` and `diagnostics export` are read-only.
+
 ## Choosing a tier
 
-Each profile is named `Cx-Sy`:
+Each profile is named `Cx-Sy`, where:
 
 - **`Cx` = upload tier** (`C0` off through `C7` maximum FEC).
-- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected with the **Server (download)** dropdown, where `T1` = `S1`, or the `Server Ty` tab in Throne).
+- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected in the **Server (download)** dropdown as `T0..T7`, where `T1` = `S1`).
 
-Choose both tiers in the GUI's **Routing tier** dropdowns; **Start Throne** auto-starts the selected profile. Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
+Choose both tiers in the GUI's **Routing tier** dropdowns. Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
 
 Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 
 ## Requirements
 
-- **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage WireGuard/TUN interfaces at runtime. No root needed for setup.
-- **Windows:** Windows 10/11, an Administrator account (the GUI requests UAC elevation; WireGuard for Windows is installed automatically when missing), internet on first run for downloads/installer.
+- **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage TUN/WireGuard interfaces at runtime (for example `CAP_NET_ADMIN` on the installed `sing-box` binary). No root needed for setup; LLG never elevates itself.
+- **Windows:** Windows 10/11, an Administrator account (LLG requests UAC elevation for GUI/`run`/`setup`/`stop`; WireGuard for Windows is installed automatically when missing), internet on first run for downloads/installer.
 - **Server:** a VPS running the [LLG server stack](https://github.com/Snake-Host/llg-server) (wg-easy + UDPspeeder) or your own compatible server.
 - **Client config:** your own `wireguard.conf` with private key, address, peer public key, and endpoint.
 
@@ -61,14 +74,14 @@ Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 Everything lives in markdown under [`docs/`](docs/):
 
 - [Why LLG exists](docs/story.md) — the origin story (Oran, Algeria evenings, CS2/EFT/PUBG packet loss)
-- [Quick start](docs/quick-start.md) — setup for Linux GUI and Windows
-- [How LLG works](docs/how-it-works.md) — traffic flow and why FEC helps
-- [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `S0..S7` tables and guidance
-- [Linux client guide](docs/linux-client.md) — files, in-place updates, dependency updates, reset, CLI
-- [Windows client guide](docs/windows-client.md) — GUI flow, Administrator/UAC, auto-installed WireGuard, files/CLI
+- [Quick start](docs/quick-start.md) — setup for Linux GUI, Windows, and CLI
+- [How LLG works](docs/how-it-works.md) — traffic flow, components, and why FEC helps
+- [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `T0..T7` tables and guidance
+- [Linux client guide](docs/linux-client.md) — files, tiers/apps, permissions, logs, CLI
+- [Windows client guide](docs/windows-client.md) — GUI flow, Administrator/UAC, WireGuard, files, CLI
 - [Server deployment](https://github.com/Snake-Host/llg-server) — VPS Compose stack (wg-easy + UDPspeeder, separate repo)
-- [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues
-- [Security and key rotation](docs/security.md) — secrets, permissions, verified downloads
+- [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues and diagnostics
+- [Security and key rotation](docs/security.md) — secrets, permissions, redaction, verified downloads
 - [Building and releasing](docs/building.md) — local builds, tests, runtime manifest, manual releases
 
 ## Repository layout
@@ -78,12 +91,13 @@ llg/
   rust/                                    Rust client (Linux + Windows GUI and CLI)
   client/runtime-manifest.json             Pinned Linux runtime dependency manifest
   client/runtime-manifest-windows.json     Pinned Windows runtime dependency manifest
-  client/config/                           Scrubbed Throne template DB and dummy socks config
-  docs/                          Markdown documentation (linked above)
-  dist/                          Release quick-start README and images
-  licenses/                      Third-party license texts
-  VERSIONS.txt                   SHA-256 hashes of bundled payloads
+  docs/                                    Markdown documentation (linked above)
+  dist/                                    Release quick-start README and images
+  licenses/                                Third-party license texts
+  VERSIONS.txt                             Release file hash notes
 ```
+
+`client/config/wireguard.conf` and `client/config/llg-settings.json` are created at runtime under LLG's data directory; no generated config or routing-profile database is stored in the repository.
 
 ## Contributing
 
@@ -91,10 +105,10 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and th
 
 ## Security
 
-Never commit your own `wireguard.conf`, `endpoint.json`, `llg-wg.conf`, Throne runtime databases, or server WireGuard state. They contain private keys and credentials. The template database in this repository is scrubbed and contains no real keys. See [Security and key rotation](docs/security.md).
+Never commit your own `wireguard.conf`, `llg-wg.conf`, generated `sing-box.json`, diagnostic exports, or server WireGuard state. They can contain private keys and credentials. Logs and diagnostics are redacted locally and never uploaded automatically; review any zip before sharing it. See [Security and key rotation](docs/security.md).
 
 ## License
 
 Original LLG source code is dual-licensed under the **GNU AGPL-3.0-or-later** or a separate **commercial license**. See [`LICENSE`](LICENSE) and [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
 
-Third-party binaries downloaded at runtime (Throne, sing-box, UDPspeeder/speederv2, SQLite, Chromium Cronet, WireGuard for Windows) remain under their own licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the [`licenses/`](licenses/) directory.
+Third-party binaries downloaded at runtime (sing-box, UDPspeeder/speederv2, Chromium Cronet shipped inside the sing-box archive, WireGuard for Windows) remain under their own licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the [`licenses/`](licenses/) directory.

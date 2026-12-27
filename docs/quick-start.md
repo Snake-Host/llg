@@ -6,7 +6,7 @@ LLG routes only selected apps (CS2 and Firefox by default) through your own Wire
 
 You need your own WireGuard client config named `wireguard.conf`. It is not included in this repository — keep it private, it contains your private key.
 
-## Linux (new)
+## Linux (GUI)
 
 1. Download `llg-linux-x86_64` and make it executable:
    ```bash
@@ -14,42 +14,64 @@ You need your own WireGuard client config named `wireguard.conf`. It is not incl
    ./llg-linux-x86_64
    ```
    (Or double-click it from your file manager.)
-2. The LLG window opens. If this is the first run, click **Set up LLG**. LLG downloads and verifies portable Throne, UDPspeeder (`speederv2`), and sing-box into its own folder — internet is needed for this first setup. You do **not** need to install Throne yourself.
-3. Click **Import wireguard.conf...** and choose your WireGuard config file. LLG applies it without touching your custom Throne routing rules.
+2. The LLG window opens. If this is the first run, click **Set up LLG**. LLG downloads and verifies UDPspeeder (`speederv2`) and sing-box into its own folder — internet is needed for this first setup.
+3. Click **Import wireguard.conf...** and choose your WireGuard config file. Your config is saved under LLG's data directory with restrictive permissions.
 4. In the LLG window, choose your **Client (upload)** tier (`C0..C7`) and **Server (download)** tier (`T0..T7`) in the **Routing tier** dropdowns — the default is `C0-S1` (`C0` / `T1`). In **Applications**, add or remove the apps routed through LLG (defaults: CS2 and Firefox).
-5. Click **Start Throne**. Throne opens on your chosen `Cx-Sy` profile and **auto-starts** it (Tun mode is already enabled) — you don't need to pick the Server tab, row, or click Start in Throne.
-6. Open CS2 or Firefox. Click **Stop Throne** in the LLG window (or **Stop**/close Throne) to stop LLG.
+5. Click **Start LLG**. LLG starts `speederv2` and `sing-box`; the selected apps follow the WireGuard + FEC path.
+6. Open CS2 or Firefox. Click **Stop LLG** in the LLG window (or close the window) to stop all LLG components.
 
-> Changing tiers, apps, or config needs Throne closed; close Throne completely first (a timestamped database backup is made before each change).
+> Changing tiers, apps, or config needs LLG stopped; click **Stop LLG** first. Settings are saved atomically to `client/config/llg-settings.json`.
 
-> **TUN / WireGuard permissions:** LLG never asks for or uses root. If Throne cannot open the tunnel, your system needs permission to manage TUN/WireGuard interfaces — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
+> **TUN / WireGuard permissions:** LLG never asks for or uses root. If `sing-box` cannot open the tunnel, LLG shows the permission guidance with the current installed `sing-box` path (for example `sudo setcap cap_net_admin+ep <installed sing-box path>`) — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
 ## Windows (GUI, requires Administrator)
 
 1. Download `llg-windows-x86_64.exe` and double-click it. Accept the **UAC** prompt — LLG opens elevated (an Administrator account is required).
-2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies portable Throne, UDPspeeder (`speederv2`), and sing-box, installs **WireGuard for Windows** automatically if it is missing, and adds scoped Windows Firewall allow rules for its components (`speederv2.exe`, `sing-box.exe`, `Throne.exe`, `ThroneCore.exe`) and WireGuard's `wireguard.exe` so Windows does not prompt on first start. Internet is needed for this first setup.
+2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies UDPspeeder (`speederv2`) and sing-box, installs **WireGuard for Windows** automatically if it is missing, and adds scoped Windows Firewall allow rules for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` so Windows does not prompt on first start. Internet is needed for this first setup.
 3. Click **Import wireguard.conf...** and choose your WireGuard config.
 4. Choose your **Client (upload)** / **Server (download)** tiers under **Routing tier** (`C0..C7` / `T0..T7`, default `C0-S1`) and manage routed apps in **Applications**.
-5. Click **Start Throne**. LLG prepares the `llg-wg` kernel tunnel and launches Throne, which opens on the chosen profile and **auto-starts** it (Tun mode enabled).
-6. Open CS2 or Firefox. Click **Stop Throne** in the LLG window to close Throne and remove the tunnel service.
+5. Click **Start LLG**. LLG prepares the `llg-wg` kernel tunnel and starts `speederv2` and `sing-box`; the selected apps follow the tunnel.
+6. Open CS2 or Firefox. Click **Stop LLG** in the LLG window to stop the components and remove the `llg-wg` tunnel service.
 
 Details: [Windows client](windows-client.md).
 
-> **Windows Administrator note:** the GUI always requests Administrator via UAC so it can manage WireGuard/kernel tunnel and install WireGuard when missing. Extra Core (`llg.exe extra-core Cx Ty`) still runs without elevation.
+> **Windows Administrator note:** GUI, `llg setup`, `llg run`, and `llg stop` request Administrator via UAC. The executable manifest stays `asInvoker`; this is an internal launch detail, not a mode you need to run manually. `llg status` and `llg diagnostics export` are read-only and do not need elevation.
+
+## CLI (Linux and Windows)
+
+The GUI is the default when you run `llg` with no arguments. In a headless Linux session or for advanced use:
+
+```text
+llg setup [--wg-config PATH]   # Download deps, install firewall/WireGuard as needed, import config
+llg run                        # Start LLG in the foreground (Ctrl+C stops it)
+llg stop                       # Stop running LLG components and remove llg-wg
+llg status                     # Read-only overview of deps/config/settings/runtime
+llg diagnostics export [PATH]  # Write a redacted diagnostics zip
+llg --help | --version
+```
+
+On Windows, run `llg-windows-x86_64.exe` with the same commands. `run` and `stop` request elevation via UAC when needed. Only the GUI and `llg setup` download dependencies; `run` fails with a clear message if deps or `wireguard.conf` are missing.
 
 ## Which apps use LLG?
 
 By default LLG routes **CS2** and **Firefox**. Everything else goes **Direct** (normal internet).
 
-Use the **Applications** section in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Stop/close Throne first; LLG backs up the database before each change. (Windows system-directory processes are hidden; executable names include `.exe`.)
+Use the **Applications** section in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Stop LLG first so the controls are editable. (Windows system-directory processes are hidden; executable names include `.exe`.)
 
 **Quick test:** open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If it shows your VPS IP, LLG is working. A non-listed app shows your normal ISP IP.
 
 ## Choosing a tier
 
-On both Linux and Windows, use the **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`, where `T1` = `S1`) dropdowns under **Routing tier**; **Start Throne** opens on that `Cx-Sy` profile and auto-starts it.
+On both Linux and Windows, use the **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`, where `T1` = `S1`) dropdowns under **Routing tier**. **Server `Ty`** selects VPS UDP port `33820 + y`.
 
 Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload `C` and download `S` are independent; see [FEC tiers](fec-tiers.md). Higher tiers multiply traffic and can make latency worse.
+
+## Logs and diagnostics
+
+- Logs live under `%LOCALAPPDATA%\LLG\logs` on Windows or `$LLG_HOME/logs` on Linux (default `~/.local/share/llg/logs`).
+- Use **Open logs** to open the log folder and **Export diagnostics...** to save a zip containing component/version metadata, redacted logs, and optional runtime state.
+- CLI: `llg diagnostics export [PATH]`.
+- Diagnostics stay local and are never uploaded automatically. Review the zip before sharing it; see [Security](security.md).
 
 ## Next steps
 
@@ -58,3 +80,4 @@ Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload
 - [Linux client guide](linux-client.md)
 - [Windows client guide](windows-client.md)
 - [Troubleshooting](troubleshooting.md)
+- [Security and key rotation](security.md)

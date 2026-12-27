@@ -2,7 +2,20 @@
 
 ## First, test whether LLG is working
 
-Open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If the `ip=` line shows your VPS IP, LLG is routing correctly. An app not listed in LLG's routing profile will show your normal ISP IP.
+Open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If the `ip=` line shows your VPS IP, LLG is routing correctly. An app not listed in **Applications** will show your normal ISP IP.
+
+## Logs and diagnostics
+
+LLG initializes logging before any setup or engine work so startup failures are captured.
+
+- **Location:** `%LOCALAPPDATA%\LLG\logs` on Windows, or `$LLG_HOME/logs` on Linux (default `~/.local/share/llg/logs`).
+- **Files:** `llg.log` plus rotated `llg.1.log` … `llg.4.log` (up to 5 files × 5 MB), JSON lines.
+- **Redaction:** keys, config contents, tokens, full user-home paths, and endpoint/VPS/LAN IPs are omitted or masked before writing.
+- **Export:** in the LLG window click **Export diagnostics...** or **Open logs**; on the CLI run `llg diagnostics export [PATH]`. The zip contains `diagnostics.json` (version, OS/arch, dependency status, tier, app match summary), redacted `logs/*.log`, and optional redacted `runtime.json`. Nothing is uploaded automatically.
+- **Log level:** set `LLG_LOG=error|warn|info|debug|trace` before launching.
+- **Start timings:** each start stage (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`) is logged with `duration_ms` and printed by `llg run`.
+
+Always review a diagnostics zip before sharing it. See [Security](security.md).
 
 ## Linux
 
@@ -14,30 +27,36 @@ llg run
 ```
 
 **The window does not open**
-Run `llg` from a terminal in your desktop session and read the error. Make sure you are on x86_64 Linux with normal OpenGL support (for example a working X11/Wayland session).
+Run `llg` from a terminal in your desktop session and read the error. Make sure you are on x86_64 Linux with a working X11/Wayland session. For GUI crashes or blank rendering, check the latest `logs/llg.log`.
 
 **"Set up LLG" or "Check for updates" fails**
 - First run needs internet access to download the pinned dependencies.
-- A failed download or SHA-256 mismatch is reported in the window; click the button again to retry. The previous working version is kept.
-- "Check for updates" needs the LLG `runtime` release manifest to exist; before the first tagged release it reports that it could not check, while **Set up LLG** uses the manifest built into the app.
+- A failed download or SHA-256 mismatch is reported in the window and logged; click the button again to retry. The previous working version is kept.
+- "Check for updates" fetches the remote `runtime` release manifest over HTTPS; offline it reports that it could not check while **Set up LLG** uses the manifest built into the app.
 
-**Throne will not start / tunnel permission errors**
-LLG launches Throne as your normal user and never runs `sudo` for you. TUN mode needs permission to manage TUN/WireGuard interfaces on your system (for example a system-level WireGuard/TUN requirement or capability). Check Throne's error message; grant the needed permission according to your distro, or install the missing kernel WireGuard tools package. See [Linux client](linux-client.md).
+**Start fails / TUN or permission errors (`CAP_NET_ADMIN`)**
+LLG never runs `sudo` or elevates itself. `sing-box` TUN mode needs a TUN device (`/dev/net/tun`) and permission to manage network interfaces. The window and `llg status` show guidance with the exact current installed `sing-box` path, for example:
+```bash
+sudo setcap cap_net_admin+ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
+```
+(or run LLG as root). Dependency updates change the versioned path, so re-check after updates. If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module. If `setcap` is not installed, install your distro's `libcap`/`libcap2-bin` package or equivalent.
 
-**"Throne is running. Close it completely, then try again."**
-Importing, resetting, changing tiers, or adding/removing applications requires Throne to be closed. Quit Throne completely (including any tray/background process), then try again.
+**"LLG is running. Stop LLG before changing settings." / controls disabled**
+Importing a config, resetting, changing tiers, or adding/removing applications requires LLG to be stopped. Click **Stop LLG** (or press Ctrl+C in `llg run`), then try again.
 
-**Stop Throne does not close Throne / says not running**
-**Stop Throne** only targets Throne processes using LLG's portable data directory (`$LLG_HOME/throne` or `$THRONE_DATA_DIR`). If it says not running, Throne was not started by LLG or already exited. If it fails to close Throne, close Throne manually and try again; LLG tries `SIGTERM` first and escalates after a few seconds.
+**Stop LLG says not running / leftover processes**
+**Stop LLG** uses the runtime state for this `LLG_HOME` and verifies process identities before signalling. If it says not running, the supervisor already exited or components were not started by this `LLG_HOME`. On the next start, stale locks/runtime state from a crashed supervisor are cleaned automatically. Other `LLG_HOME` instances are never touched.
 
-**Start Throne opens but does not connect (auto-start fails)**
-LLG launches Throne on the selected tier and asks Throne to auto-start it. If it does not connect: make sure the selected Client/Server tier is valid, your `wireguard.conf` is a working config, and your user has TUN/WireGuard permissions (see the permission note above). In Throne, check that **Tun mode** is enabled and read the log at the bottom; click **Start** manually there if needed to see the error. Close Throne, choose the tier again to refresh settings, and retry.
+**Start fails with a missing config/dependency or exits immediately**
+- Make sure **Set up LLG** completed and `client/config/wireguard.conf` is present (use **Import wireguard.conf...**).
+- Run `llg status` to check dependency readiness, config presence, tier/apps, and runtime state.
+- Check the error text (it includes the log folder) and `logs/llg.log`.
 
 **Import fails with "WireGuard config is missing required field(s): ..."**
-The config must include `[Interface]` `PrivateKey`, `Address`, and `[Peer]` `PublicKey` and `Endpoint`. Export a fresh standard WireGuard client config and try again. Your previous config and database were not changed.
+The config must include `[Interface]` `PrivateKey`, `Address`, and `[Peer]` `PublicKey` and `Endpoint`. Export a fresh standard WireGuard client config and try again. Your previous config and settings are not changed.
 
-**"Throne database does not look like LLG's expected setup ... use Reset to defaults."**
-The database is from an unknown/older schema, foreign, or damaged. Click **Reset to defaults** in the LLG window (a backup is created first; your `wireguard.conf` is kept). Reset is also the recovery path if the database fails its integrity check.
+**Settings are invalid / how do I reset?**
+Click **Reset to defaults** in the LLG window (a timestamped `llg-settings.json.backup-<timestamp>` is created first; `wireguard.conf` is kept), or delete `client/config/llg-settings.json` to fall back to defaults.
 
 **Lag or latency got worse after raising the tier**
 Higher tiers send many more packets (for example `C3`/`S3` = 11× traffic) and can congest your connection. Go back one step at a time — start at `C0-S1` or `C0-S0`. See [FEC tiers](fec-tiers.md).
@@ -45,44 +64,43 @@ Higher tiers send many more packets (for example `C3`/`S3` = 11× traffic) and c
 ## Windows
 
 **UAC / "Administrator required" issues**
-The LLG GUI always runs elevated. Accept the UAC prompt with the logged-in administrator account; entering credentials for a different administrator account is not supported. If UAC is declined, the app exits and nothing is changed.
+GUI, `setup`, `run`, and `stop` request elevation via UAC and need an Administrator account. Accept the UAC prompt with the logged-in administrator account; entering credentials for a different administrator account is not supported. If UAC is declined, nothing is changed. `status` and `diagnostics export` are read-only and do not need admin.
 
 **"Set up LLG" or "Check for updates" fails**
-- First run needs internet access to download Throne, `speederv2`, sing-box, and the WireGuard MSI.
-- A failed download or SHA-256 mismatch is reported in the window; retry. The previous working version stays installed.
-- If the WireGuard MSI install fails, the error shows the `msiexec` exit code; make sure `msiexec.exe` is available and retry from **Set up LLG**.
+- First run needs internet access to download `speederv2`, `sing-box`, and the WireGuard MSI.
+- A failed download or SHA-256 mismatch is reported in the window and logged; retry. The previous working version stays installed.
+- If the WireGuard MSI install fails, the error includes the `msiexec` exit code; make sure `msiexec.exe` is available and retry from **Set up LLG**.
 
 **Windows Firewall prompts**
-LLG adds scoped inbound allow rules for `speederv2.exe`, `sing-box.exe`, `Throne.exe`, `ThroneCore.exe`, and WireGuard's `wireguard.exe` during **Set up LLG**, **Check for updates**, and **Start Throne** (elevated GUI/CLI). Rule names start with `LLG <component> (<exe>)`, for example `LLG speederv2 (speederv2.exe)`. If a prompt appears, accept it or rerun **Start Throne** as Administrator; check that the component executables exist under `%LOCALAPPDATA%\LLG\deps\` and `C:\Program Files\WireGuard\wireguard.exe` exists.
+LLG adds scoped inbound allow rules via the native Windows Firewall API for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` during **Set up LLG**, **Check for updates**, and start (elevated). Rule names start with `LLG <component> (<exe>)`, for example `LLG speederv2 (speederv2.exe)`. Check that the executables exist under `%LOCALAPPDATA%\LLG\deps\` and `C:\Program Files\WireGuard\wireguard.exe` exists. You can remove these rules in Windows Security → Firewall & network protection → Advanced settings.
 
 **WireGuard for Windows is missing**
 LLG installs WireGuard automatically from the pinned official MSI during **Set up LLG**/**Check for updates**. If installation fails, install [WireGuard for Windows](https://www.wireguard.com/install/) manually once and retry.
 
-**Start Throne fails / tunnel service `llg-wg` problem**
-LLG renders `%LOCALAPPDATA%\LLG\client\windows\llg-wg.conf` from your saved WireGuard config and a detected LAN IPv4, then ensures the `llg-wg` kernel tunnel service. Errors are shown in the LLG window; check the WireGuard installation (`C:\Program Files\WireGuard\wireguard.exe`), your `wireguard.conf` (valid PrivateKey/Address/PublicKey/Endpoint), and network adapters. Throne is not launched when the tunnel cannot be prepared.
+**Start LLG fails / tunnel service `llg-wg` problem**
+LLG detects the LAN IPv4 address, renders `%LOCALAPPDATA%\LLG\client\windows\llg-wg.conf` from your saved WireGuard config, registers/starts the `llg-wg` kernel tunnel service, and then starts `sing-box`. Errors are shown in the window and logged (each start stage has a duration in the logs); check the WireGuard installation (`C:\Program Files\WireGuard\wireguard.exe`), your `wireguard.conf` (valid PrivateKey/Address/PublicKey/Endpoint), and network adapters. Previously started components are cleaned up if a later stage fails.
 
-**Stop Throne says not running / leftover tunnel**
-**Stop Throne** targets only Throne/ThroneCore processes using LLG's `-appdata` directory and the `llg-wg` tunnel service. It is enabled when either is present, so an orphaned tunnel after a crash/reboot can be removed by clicking **Stop Throne**. Other Throne installations using a different data directory are never touched.
+**Stop LLG says not running / leftover tunnel**
+**Stop LLG** targets only the `llg-wg` tunnel service and processes recorded for this `LLG_HOME`, and is available whenever LLG is running or an orphaned `llg-wg` service is present. An orphaned tunnel after a crash/reboot can be removed with **Stop LLG** or `llg stop`. Other LLG installations using a different `LLG_HOME` are never touched.
 
-**"Throne is running. Close it completely, then try again." / controls disabled**
-Importing, resetting, changing tiers, or adding/removing applications requires Throne and the `llg-wg` tunnel service to be stopped. Click **Stop Throne** (or close Throne completely), then try again.
+**"LLG is running. Stop LLG before changing settings." / controls disabled**
+Importing a config, resetting, changing tiers, or adding/removing applications requires LLG and the `llg-wg` tunnel to be stopped. Click **Stop LLG**, then try again.
 
 **Changed your WireGuard config?**
-Stop Throne, then click **Import wireguard.conf...** in the LLG window (in-place apply preserves routing/settings and keeps a valid tier) or run:
-```powershell
-.\llg-windows-x86_64.exe setup --wg-config C:\path\to\wireguard.conf
+Stop LLG, then click **Import wireguard.conf...** in the LLG window (settings are preserved) or run:
+```bat
+llg-windows-x86_64.exe setup --wg-config C:\path\to\wireguard.conf
 ```
 
 **Check paths and configuration (read-only)**
 Run `llg-windows-x86_64.exe status` (no admin required).
 
-**Old embedded Windows files**
-Old files under `%LOCALAPPDATA%\LLG\client\windows\` are copied from during first migration but are left untouched; they are no longer used by the new GUI. You can delete them manually if you no longer need the old flow.
+**Legacy client files**
+Old files from earlier LLG versions (routing-profile databases, old scripts, or legacy payload folders) are ignored by the current client. You can delete them manually if you no longer need them.
 
 **Clean reset (Windows)**
-Use **Reset to defaults** in the LLG window (backup first, WireGuard config kept), or delete `%LOCALAPPDATA%\LLG` and start again.
+Use **Reset to defaults** in the LLG window (settings backup first, WireGuard config kept), or delete `%LOCALAPPDATA%\LLG` and start again.
 
-## Logs and backups
+## Settings backups
 
-- Linux: database backups are written next to the portable Throne database as `throne.db.backup-<timestamp>` under `~/.local/share/llg/throne/config/` (or `$LLG_HOME`). Config files are created with mode `0600`.
-- Windows: database backups are written next to `%LOCALAPPDATA%\LLG\throne\config\throne.db` as `throne.db.backup-<timestamp>`. Tunnel/start errors are shown in the LLG window (and `%LOCALAPPDATA%\LLG\client\windows\run-throne-admin-error.log` is no longer used).
+On both platforms, **Reset to defaults** writes `llg-settings.json.backup-<timestamp>` next to `client/config/llg-settings.json` before restoring defaults. WireGuard configs and generated `sing-box.json` files are not included in settings backups.

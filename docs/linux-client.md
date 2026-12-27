@@ -1,6 +1,6 @@
 # Linux Client Guide
 
-LLG on Linux is a small graphical app that manages everything for you: it downloads portable Throne, UDPspeeder (`speederv2`), and sing-box, verifies them, applies your `wireguard.conf`, and launches Throne. No terminal needed for normal use, and setup does **not** need root.
+LLG on Linux is a small native graphical app (with a CLI fallback) that manages everything itself: it downloads and verifies UDPspeeder (`speederv2`) and `sing-box`, imports your `wireguard.conf`, generates a `sing-box` TUN config, and supervises both processes while the connection is active. No profile database or external scripting runtime is used. Setup does **not** need root, and LLG never elevates itself.
 
 ## First-time setup
 
@@ -11,41 +11,47 @@ LLG on Linux is a small graphical app that manages everything for you: it downlo
    ```
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
-3. Click **Import wireguard.conf...** and pick your WireGuard config.
+3. Click **Import wireguard.conf...** and pick your WireGuard config. If a `wireguard.conf` sits next to the executable, LLG offers to use it.
 4. Optionally choose your **Client (upload)** and **Server (download)** tiers in **Routing tier** and manage routed apps in **Applications** (see below).
-5. Click **Start Throne**. Throne opens on the selected `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Click **Stop Throne** in the LLG window to close Throne and stop LLG.
+5. Click **Start LLG**. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
 
 ## Where files live
 
 By default LLG uses `~/.local/share/llg` (or `$XDG_DATA_HOME/llg` if set). Set `LLG_HOME` to use a different folder.
 
-- `deps/<component>/<version>/` — downloaded portable dependencies (Throne, `speederv2`, `sing-box`) plus `installed.json`
+- `deps/<component>/<version>/` — downloaded portable dependencies (`speederv2`, `sing-box`) plus `deps/installed.json`
 - `client/config/wireguard.conf` — your saved WireGuard config (mode `0600`)
-- `client/config/endpoint.json` — VPS address used by Extra Core (mode `0600`)
-- `throne/config/throne.db` — portable Throne database (mode `0600`); lives under `$THRONE_DATA_DIR` instead if you set that override
-- `throne/config/throne.db.backup-<timestamp>` — automatic backup made before each config apply/reset
+- `client/config/llg-settings.json` — tier and routed-app settings (mode `0644`)
+- `client/config/llg-settings.json.backup-<timestamp>` — automatic backup made by **Reset to defaults**
+- `client/config/llg-runtime.json` — supervisor/child process identities while running
+- `client/config/llg.lock` — single-instance lock for this `LLG_HOME`
+- `client/linux/sing-box.json` — generated routing/TUN config (mode `0600`; contains your WireGuard private key)
+- `logs/llg.log` plus rotated `logs/llg.1.log` … `logs/llg.4.log` — local JSON-line logs
 - `wireguard.conf` next to the `llg-linux-x86_64` executable — on import LLG also keeps a copy here (best-effort, mode `0600`) when the selected source file is elsewhere
 
-`THRONE_DATA_DIR`, when set, overrides the Throne data directory (including the legacy lookup). `XDG_CONFIG_HOME` is only consulted to find an old `~/.config/Throne` database for migration.
+Legacy routing-profile databases and files from older client builds are ignored; LLG has no migration path and does not read them. You can delete old files manually if you no longer need them.
 
 ## Routing tier
 
 Under **Routing tier**, two dropdowns pick the profile:
 
 - **Client (upload)** — `C0..C7` (FEC upload tier)
-- **Server (download)** — `T0..T7` (`T1` means download tier `S1`; Throne shows this as the **Server T1** tab)
+- **Server (download)** — `T0..T7` (`T1` means download tier `S1`; `Ty` selects VPS UDP port `33820 + y`)
 
-The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier immediately updates Throne's `current_group`, `remember_id`, and `remember_enable` settings; **Start Throne** then opens Throne on that profile and auto-starts it. Changing the tier needs Throne closed and creates a timestamped database backup first.
+The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier saves `client/config/llg-settings.json`; the next **Start LLG** uses it. Changing the tier requires LLG to be stopped.
 
-`apply_wireguard` also enables `remember_enable`, so after importing a config the default (`C0-S1`) or previously saved tier auto-starts when you click **Start Throne**.
+## Starting and stopping
 
-## Stopping Throne
+The GUI process (or `llg run`) is the supervisor. While LLG is running, **Start LLG** is disabled and **Stop LLG** is enabled; tier/app/config controls are disabled with a hint to stop LLG first.
 
-While Throne is running for LLG's data directory, **Start Throne** is disabled and **Stop Throne** is enabled. Stop closes Throne and its `ThroneCore` child (falling back to a forced kill if they do not exit within a few seconds); it never touches Throne windows using another data directory and never elevates. Stopping voids the "Close Throne to change tiers and applications." block so the tier and application controls become editable again.
+- **Start LLG** loads settings and `wireguard.conf`, generates and validates `sing-box.json` with `sing-box check`, starts `speederv2`, and starts `sing-box`. Each stage is timed and logged (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`). If any stage fails, previously started components are stopped and the error includes the log folder.
+- **Stop LLG** terminates `sing-box` and `speederv2` with bounded waits, verifies process identities before signalling, and removes the runtime state. Closing the GUI window also stops the engine.
+- On the next start, stale locks/runtime state from a crashed supervisor are detected via process identity and cleaned automatically.
+- A separate terminal can run `llg stop` while `llg run` is active; both use the same runtime state and lock.
 
 ## Applications
 
-The **Applications** section lists the apps routed by LLG's `LLG` routing profile (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
+The **Applications** section lists the apps routed through LLG (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
 
 **Add application...** opens a dialog where you can:
 
@@ -53,39 +59,41 @@ The **Applications** section lists the apps routed by LLG's `LLG` routing profil
 2. Choose **Match by**: **Program name** (the default — matches the program wherever it is installed) or **Exact path** (matches only that executable file).
 3. Check the preview and click **Add**.
 
-Apps are stored as process rules in Throne's `LLG` routing profile (outbound `llg-wg`); changing the list needs Throne closed and creates a timestamped database backup first. Non-app rules (domains, IPs, etc.) and rules in other profiles are left untouched. When Throne is running the controls are disabled with a "Close Throne to change tiers and applications." hint.
+Apps are stored in `client/config/llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. Changing apps requires LLG to be stopped.
 
 ## Updating without wiping your settings
 
-- **Importing a new `wireguard.conf`** updates only the WireGuard profile fields in Throne (address, MTU, private key, peer public/preshared key, keepalive), the Extracore binary paths, the remote DNS setting, and `endpoint.json`. Your custom routing rules, extra profiles, and other Throne settings are preserved. A timestamped backup of the database is created first.
-- **Check for updates** fetches the latest pinned runtime manifest and downloads only components whose version changed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails.
-- **Reset to defaults** asks for confirmation, backs up the database, restores the default Throne template, and re-applies your saved `wireguard.conf` so LLG stays usable.
+- **Importing a new `wireguard.conf`** validates the config and replaces the saved config (and sidecar copy); your app list and tier are preserved. If the config is invalid, nothing is changed.
+- **Check for updates** fetches the latest pinned runtime manifest and downloads only components whose version changed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails. Because dependency paths include the version, re-check the TUN permission guidance after updating `sing-box`.
+- **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
-If Throne is running, import/reset/tier/app changes refuse or stay disabled and tell you to close Throne completely first.
-
-## Existing Throne users
-
-On first import, if LLG's portable database does not exist yet and an old Throne database is found under `$THRONE_DATA_DIR`, `$XDG_CONFIG_HOME/Throne`, or `~/.config/Throne`, LLG copies it into the portable location (leaving the original untouched) so your existing profiles and routing rules carry over.
+If LLG is running, import/reset/tier/app changes stay disabled or are refused with a message telling you to stop LLG first.
 
 ## CLI fallback (headless / advanced)
 
 The GUI is the default when you run `llg` with no arguments. If you are in a headless session (no `DISPLAY`/`WAYLAND_DISPLAY`), LLG prints guidance and you can use:
 
-```bash
-llg setup [--wg-config PATH]   # downloads deps, imports/applies config in place
-llg status                     # read-only overview of deps/config/Throne
-llg run                        # starts Throne; fails fast if deps/config are missing
-llg extra-core Cx Ty           # used by Throne to run speederv2 + sing-box
+```text
+llg setup [--wg-config PATH]   # downloads deps, imports config, seeds default settings
+llg run                        # starts and supervises components in the foreground (Ctrl+C stops)
+llg stop                       # stops a running llg run/GUI and cleans up
+llg status                     # read-only overview of deps/config/settings/runtime
+llg diagnostics export [PATH]  # writes a redacted diagnostics zip
 ```
 
-Only the GUI and `llg setup` download dependencies. `run` and `extra-core` never download; they fail with a clear message if setup has not been done.
+`llg setup` uses `wireguard.conf` next to the executable when `--wg-config` is omitted. Only the GUI and `llg setup` download dependencies; `llg run` never downloads and fails with a clear message if setup has not been done. Set `LLG_LOG=error|warn|info|debug|trace` for more verbose logs.
 
 ## Permissions and system requirements
 
-- Setup is per-user and needs no root.
-- TUN mode / system WireGuard needs permission to manage network interfaces. LLG does not elevate itself; if Throne reports a privilege error (including when auto-starting the selected tier), grant your user the required permission or run Throne with the privileges your distro expects. See [Troubleshooting](troubleshooting.md).
-- If a kernel WireGuard tool is missing, install your distro's WireGuard tools package; LLG does not call package managers.
+- Setup is per-user and needs no root. LLG never calls `sudo` or elevates itself.
+- `sing-box` TUN mode needs `CAP_NET_ADMIN` and a TUN device (`/dev/net/tun`). LLG checks the TUN device and current process capabilities and shows guidance in the window and `llg status`. If capabilities are missing, LLG prints the exact current installed `sing-box` path and a remediation such as:
+  ```bash
+  sudo setcap cap_net_admin+ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
+  ```
+  (or run LLG as root). The versioned path changes after dependency updates, so run `status`/re-check after updates instead of assuming an earlier grant survives. On distributions that split `setcap` into a package, install `libcap2-bin`/`libcap` or use your distro's equivalent.
+- If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module on your system.
+- LLG does not call package managers or shell commands.
 
 ## Stopping and uninstalling
 
-Click **Stop Throne** in the LLG window to close Throne and stop the connection (it sends Throne a termination signal and waits for Throne and its core to exit). You can also use **Stop** or close Throne directly. To remove LLG, delete the LLG folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any `wireguard.conf` copy kept next to the binary (it contains your private key). If you set `THRONE_DATA_DIR`, also remove the Throne data directory there, including its `throne.db.backup-*` files.
+Click **Stop LLG** in the LLG window, press Ctrl+C in `llg run`, or run `llg stop`. To remove LLG, delete the data folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any sidecar `wireguard.conf` next to the binary (it contains your private key). Generated `sing-box.json` under `client/linux/` is deleted with the data folder.

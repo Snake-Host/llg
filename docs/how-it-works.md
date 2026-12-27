@@ -9,36 +9,83 @@ Only the apps you select go through this path. Every other app keeps using your 
 
 ## Traffic flow
 
+Windows:
+
 ```text
 Selected game/app (e.g. CS2)
         │
         ▼
-Throne with TUN mode + llg-wg outbound
+sing-box TUN inbound (process_name / process_path rules)
+        │  only selected apps are routed to the llg-wg outbound
+        ▼
+Windows kernel WireGuard tunnel service llg-wg
+        │  endpoint: local LAN IPv4:3333
+        ▼
+speederv2: adds FEC packets, forwards to VPS UDP port 33820..33827
         │
         ▼
-Extra Core profile (Cx-Sy) started through llg
-        ├── speederv2: adds FEC packets, sends to VPS UDP 33820..33827
-        └── sing-box: local SOCKS bridge used by Throne
-        │
-        ▼
-Your VPS: wg-easy WireGuard (UDP 33819) + UDPspeeder container
+Your VPS: UDPspeeder container -> wg-easy WireGuard (UDP 33819)
         │
         ▼
 Game server / internet, with a shorter, cleaner route
 ```
 
-- **Windows** uses the kernel WireGuard tunnel (`llg-wg`) plus the bundled Extra Core processes whenever Throne starts a `Cx-Sy` profile.
-- **Linux** uses Throne's system WireGuard integration and portable Extra Core binaries. On Linux, LLG itself downloads and manages portable Throne, `speederv2`, and `sing-box` under its own data directory (`~/.local/share/llg` by default, or `$LLG_HOME`).
+Linux:
+
+```text
+Selected game/app (e.g. CS2)
+        │
+        ▼
+sing-box TUN inbound (process_name / process_path rules)
+        │  only selected apps are routed to the llg-wg outbound
+        ▼
+sing-box WireGuard endpoint
+        │  peer: 127.0.0.1:3333
+        ▼
+speederv2: adds FEC packets, forwards to VPS UDP port 33820..33827
+        │
+        ▼
+Your VPS: UDPspeeder container -> wg-easy WireGuard (UDP 33819)
+        │
+        ▼
+Game server / internet, with a shorter, cleaner route
+```
+
+- **Windows** uses the native kernel WireGuard tunnel (`llg-wg`) plus a `sing-box` TUN inbound whose process rules bind only selected apps to `llg-wg`.
+- **Linux** uses `sing-box`'s built-in WireGuard endpoint with a `sing-box` TUN inbound; the endpoint's peer is the local `speederv2` listener.
+- LLG directly generates both the `sing-box` TUN/routing config and the Windows kernel WireGuard config, and supervises `speederv2`, `sing-box`, and the `llg-wg` service itself. There is no profile database or external scripting launcher.
+- On both platforms LLG downloads and verifies only `speederv2` and `sing-box` (plus WireGuard for Windows on Windows) into its own data directory (`~/.local/share/llg` on Linux or `%LOCALAPPDATA%\LLG` on Windows, or `$LLG_HOME`).
+
+## Settings and supervision
+
+LLG keeps app and tier settings in a small JSON file (`client/config/llg-settings.json`):
+
+```json
+{
+  "schema": 1,
+  "tier": { "client": 0, "server": 1 },
+  "apps": [
+    { "name": "CS2", "match_kind": "program_name", "value": "cs2" },
+    { "name": "Firefox", "match_kind": "program_name", "value": "firefox" }
+  ]
+}
+```
+
+The GUI process (or `llg run`) is the supervisor. Starting LLG runs timed stages: load settings and config, generate and validate the `sing-box` config, ensure firewall rules, start `speederv2`, prepare the Windows tunnel, and start `sing-box`. Stopping LLG (or closing the supervisor) tears them down in reverse order and removes the `llg-wg` service on Windows. Runtime state records process identities so `llg stop`/`llg status` work safely without a background daemon.
 
 ## Why only selected apps?
 
-Routing every app through a VPS adds latency and uses your VPS bandwidth. Gaming traffic is what benefits from the fixed route and FEC; normal browsing and downloads are usually fine direct. That is why LLG ships a routing profile that sends only the chosen apps through `llg-wg`.
+Routing every app through a VPS adds latency and uses your VPS bandwidth. Gaming traffic is what benefits from the fixed route and FEC; normal browsing and downloads are usually fine direct. That is why LLG routes only the apps listed in **Applications** (CS2 and Firefox by default) and sends everything else through the normal default interface.
 
 ## Why UDPspeeder helps with packet loss
 
 On a lossy link, when a UDP packet is dropped, the game waits for TCP/QUIC retransmission or the next game update — which shows up as rubber-banding, delayed hits, or lag spikes. FEC sends a number of recovery packets for every original packet (for example `1:1` sends one extra copy-equivalent per packet), so the far side can often reconstruct a lost packet immediately instead of waiting.
 
 The tradeoff is bandwidth: higher tiers multiply traffic. That is why LLG defaults to light protection (`C0-S1`) and lets you raise only the direction that is actually losing packets. See [FEC tiers](fec-tiers.md).
+
+## Logs and diagnostics
+
+LLG writes local JSON-line rolling logs under `<LLG_HOME>/logs` (up to 5 files × 5 MB). Logs redact WireGuard keys, config contents, tokens, full user-home paths, and endpoint/VPS/LAN IPs. **Open logs** opens the folder; **Export diagnostics...** or `llg diagnostics export` writes a local zip with redacted metadata, logs, and optional runtime state. Nothing is uploaded automatically. See [Security](security.md).
 
 ## The server side
 

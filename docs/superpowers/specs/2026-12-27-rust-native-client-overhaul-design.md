@@ -1,7 +1,7 @@
 # Rust-Native Client Overhaul Design
 
 Date: 2026-12-27
-Status: Draft for approval
+Status: Approved / Implemented (2026-12-27)
 
 ## Intent and why
 

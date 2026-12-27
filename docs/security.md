@@ -4,49 +4,58 @@
 
 Never share, paste, or commit:
 - `wireguard.conf` (contains your WireGuard **private key**)
-- `endpoint.json`
-- `llg-wg.conf` (Windows kernel tunnel config)
-- Throne runtime databases (`throne.db` and its backups)
+- `llg-wg.conf` (Windows kernel tunnel config; contains the private key)
+- generated `sing-box.json` under `client/linux` or `client/windows` (the Linux version contains your WireGuard private key)
+- `client/config/llg-runtime.json` and `llg-settings.json` (contain process paths and local configuration)
+- diagnostics zips until you have reviewed them
 - VPS server WireGuard state (in the separate `llg-server` repository deployment: `wg-easy/etc_wireguard/`)
-- LLG's database/code backups if they contain any of the above
 
-The template database in this repository (`client/config/throne-template.db`) is scrubbed and contains no real keys.
+The repository contains no routing-profile database, dummy config, or real keys.
 
 ## File permissions and local storage
 
-On Linux, LLG stores secrets under `$LLG_HOME` (default `~/.local/share/llg`) with restrictive mode `0600`:
-- `client/config/wireguard.conf`
-- `client/config/endpoint.json`
-- `throne/config/throne.db` and its `throne.db.backup-*` backups (under `$THRONE_DATA_DIR` instead, if you set that override)
-- any migrated copy of an old Throne database
+On Linux, LLG stores files under `$LLG_HOME` (default `~/.local/share/llg`) with restrictive mode `0600` for secrets:
+- `client/config/wireguard.conf` (mode `0600`)
+- `client/linux/sing-box.json` (mode `0600`; contains the WireGuard private key)
+- sidecar copy of `wireguard.conf` next to the LLG executable (best-effort on import, mode `0600`)
+- `client/config/llg-settings.json` (mode `0644`), runtime state, and logs under `logs/`
 
-On Linux, importing a config also keeps a copy of `wireguard.conf` next to the LLG executable (best-effort, mode `0600`) when the chosen source file is elsewhere. Delete that copy too if you remove LLG or share the folder — it contains your private key.
+On Linux, importing a config also keeps a sidecar copy of `wireguard.conf` next to the LLG executable (best-effort, mode `0600`) when the chosen source file is elsewhere. Delete that copy too if you remove LLG or share the folder — it contains your private key.
 
 On Windows, LLG stores data under `%LOCALAPPDATA%\LLG` with inherited user-profile ACLs (trusted single-user PC; restrict access yourself if others share the PC):
-- `client\config\wireguard.conf`, `client\config\endpoint.json`, `client\windows\llg-wg.conf`
-- `throne\config\throne.db` and `throne.db.backup-*` backups
-- dependency downloads under `deps\` and the sidecar `wireguard.conf` next to the executable
+- `client\config\wireguard.conf`, `client\windows\llg-wg.conf`, `client\windows\sing-box.json`
+- `deps\` dependency downloads and `logs\`
+- sidecar `wireguard.conf` next to the executable if imported from there
 
-LLG does not log private keys. The GUI displays only the config address, endpoint, and VPS address — never the private key or preshared key.
+LLG displays only the config address, endpoint, and VPS address in the GUI/status output — never the private key or preshared key. Generated configs are written atomically with restrictive permissions where supported; the Linux `sing-box.json` is mode `0600`.
 
-On Windows, LLG adds scoped inbound allow rules in Windows Firewall for the exact installed paths of its own components: `speederv2.exe`, `sing-box.exe`, `Throne.exe`, `ThroneCore.exe`, and WireGuard's `wireguard.exe`. The rules are named `LLG <component> (<exe>)` (for example `LLG speederv2 (speederv2.exe)`) and are rewritten if dependency paths change. LLG does not disable Windows Firewall or open unrelated programs. You can remove these rules in Windows Security → Firewall & network protection → Advanced settings if you prefer.
+## Logs and diagnostics
+
+Logging is local-only and privacy-safe:
+- Rolling JSON-line logs under `<LLG_HOME>/logs` (`llg.log` plus `llg.1.log` … `llg.4.log`, up to 5 files × 5 MB on each platform).
+- Before file write, LLG redacts registered WireGuard keys (private, preshared, public), config contents/tokens if captured in child output, full paths under the user's home directory (masked as `<HOME>`/`<LLG_HOME>`), and endpoint/VPS/LAN IP addresses.
+- The diagnostics export (`llg diagnostics export [PATH]` or **Export diagnostics...**) writes a zip with redacted metadata (`diagnostics.json`), redacted logs (`logs/*`), and optional redacted `runtime.json`.
+- LLG never uploads logs or diagnostics automatically. Exports are created only when you choose the action and stay on your machine.
+- LLG does not log raw `wireguard.conf` contents. WireGuard child output is captured as redacted log lines.
+
+On Windows, LLG adds scoped inbound allow rules in Windows Firewall for the exact installed paths of its own components: `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe`. The rules are named `LLG <component> (<exe>)` (for example `LLG speederv2 (speederv2.exe)`) and are rewritten if dependency paths change. LLG does not disable Windows Firewall or open unrelated programs. You can remove these rules in Windows Security → Firewall & network protection → Advanced settings if you prefer.
 
 ## How dependency downloads are verified
 
-On both Linux and Windows, LLG downloads pinned dependencies (Throne, `speederv2`, `sing-box`) only over HTTPS. Every artifact's **SHA-256** is checked against the pinned manifest before extraction or use; on Windows this includes the official **WireGuard for Windows MSI**, which is executed with `msiexec /i ... /qn /norestart` only after its hash matches. A mismatch is rejected and the previous working version stays installed. HTTPS-only is enforced for redirects when fetching the remote manifest and artifacts.
+On both Linux and Windows, LLG downloads pinned dependencies (`speederv2`, `sing-box`) only over HTTPS. Every artifact's **SHA-256** is checked against the pinned manifest before extraction or use; on Windows this includes the official **WireGuard for Windows MSI**, which is executed with `msiexec /i ... /qn /norestart` only after its hash matches. A mismatch is rejected and the previous working version stays installed. HTTPS-only is enforced for redirects when fetching the remote manifest and artifacts.
 
-The platform manifest is embedded in the binary (baseline) and can be refreshed from LLG's GitHub `runtime` release over HTTPS (`runtime-manifest.json` Linux, `runtime-manifest-windows.json` Windows). The remote manifest is validated (schema, HTTPS URLs, safe component names/versions/paths, 64-hex hashes) before any download.
+The platform manifest is embedded in the binary (baseline) and can be refreshed from LLG's GitHub `runtime` release over HTTPS (`runtime-manifest.json` Linux, `runtime-manifest-windows.json` Windows). The remote manifest is validated (schema, HTTPS URLs, safe component names/versions/paths, 64-hex hashes) before any download. Only those components are downloaded.
 
 ## Rotating your WireGuard keys/config
 
 1. Generate a new client config on your server (for example in wg-easy) with a new key pair, or replace the peer/key in your existing config.
-2. Stop Throne completely (**Stop Throne** in the LLG window, or close Throne).
+2. Stop LLG completely (**Stop LLG** in the LLG window, or `llg stop`/Ctrl+C in `llg run`).
 3. In the LLG window click **Import wireguard.conf...** and select the new file (on Windows the GUI runs as Administrator; you can also use `llg-windows-x86_64.exe setup --wg-config PATH`).
-4. On both Linux and Windows, LLG backs up the database and updates in place; your routing rules, custom profiles, and other settings remain (Windows normalizes `.exe` rule names and regenerates `llg-wg.conf`).
+4. On both Linux and Windows, the new config replaces the saved config and sidecar copy; your app list and tier in `llg-settings.json` are preserved. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start.
 5. Revoke/delete the old peer on the server once the new one works.
 
 On the server (see [llg-server](https://github.com/Snake-Host/llg-server)), treat `wg-easy/etc_wireguard/` as secrets; keep backups outside the repository and restrict access to the VPS.
 
 ## If you share logs or screenshots
 
-Before sharing a screenshot of the LLG window or logs, check that it does not include your WireGuard config file contents or the database backups. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys. Also remember the sidecar `wireguard.conf` copy next to the executable described above.
+Prefer **Export diagnostics...** / `llg diagnostics export` over raw files because keys, config contents, home paths, and IPs are redacted before export. Before sharing a screenshot of the LLG window or a terminal, check that it does not include your WireGuard config file contents, private keys, or endpoint details. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys. Also remember the sidecar `wireguard.conf` copy next to the executable described above. Review any diagnostics zip before sharing it.
