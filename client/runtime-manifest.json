@@ -1,15 +1,6 @@
 {
   "schema": 1,
   "components": {
-    "throne": {
-      "version": "1.4.7",
-      "urls": [
-        "https://github.com/throneproj/Throne/releases/download/1.4.7/Throne-1.4.7-linux-amd64.zip"
-      ],
-      "sha256": "d249827be0b4636e80bd34a063d51c74fc1f71b775328893f957d473f034e442",
-      "archive": "zip",
-      "paths": ["Throne", "ThroneCore"]
-    },
     "speederv2": {
       "version": "20261202.0",
       "urls": [
@@ -17,7 +8,9 @@
       ],
       "sha256": "da73f898e7692f2411aaafa1dac770928ce57bce34d8d8ff8c266d3cfc6c4b2e",
       "archive": "targz",
-      "paths": ["speederv2_amd64"]
+      "paths": [
+        "speederv2_amd64"
+      ]
     },
     "sing-box": {
       "version": "1.14.11",
@@ -26,7 +19,9 @@
       ],
       "sha256": "4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec",
       "archive": "targz",
-      "paths": ["sing-box"]
+      "paths": [
+        "sing-box"
+      ]
     }
   }
 }

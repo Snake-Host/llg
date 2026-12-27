@@ -756,10 +756,10 @@ mod tests {
         assert_eq!(fs::read(dest_tar.join("speederv2")).unwrap(), b"bin");
 
         let zip_path = tmp.path().join("a.zip");
-        fs::write(&zip_path, zip_bytes(&[("Throne/Throne.exe", b"exe")])).unwrap();
+        fs::write(&zip_path, zip_bytes(&[("Sample/Sample.exe", b"exe")])).unwrap();
         let dest_zip = tmp.path().join("dest-zip");
         extract_archive(&zip_path, ArchiveKind::Zip, &dest_zip).unwrap();
-        assert_eq!(fs::read(dest_zip.join("Throne.exe")).unwrap(), b"exe");
+        assert_eq!(fs::read(dest_zip.join("Sample.exe")).unwrap(), b"exe");
     }
 
     #[test]
@@ -1057,7 +1057,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("wireguard.exe"), b"exe").unwrap();
         assert!(msi_component_ready("wireguard", tmp.path()));
-        assert!(!msi_component_ready("throne", tmp.path()));
+        assert!(!msi_component_ready("sample", tmp.path()));
     }
 
     #[cfg(not(target_os = "windows"))]

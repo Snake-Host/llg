@@ -3,4 +3,3 @@ Generated: 2026-12-26 09:02 UTC
 Runtime dependencies for Linux and Windows are pinned with SHA-256 hashes in
 client/runtime-manifest.json and client/runtime-manifest-windows.json.
 
-ace973210d88cd029b5417b6e9d0de7c868d312d9a0b1a78b5fca03668ca5ef4  client/config/throne-template.db

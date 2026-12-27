@@ -1,18 +1,9 @@
-//! Embedded LLG client payload and extraction helpers.
-//!
-//! Each platform binary embeds only the files needed on that platform. The
-//! payload is extracted under a per-user data directory so Throne and the
-//! Extra Core processes can run from stable paths.
+//! Per-user layout and atomic file helpers.
 
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-
-pub const DUMMY_SOCKS: &[u8] = include_bytes!("../../client/config/dummy-socks.json");
-pub const TEMPLATE_DB: &[u8] = include_bytes!("../../client/config/throne-template.db");
-
-pub const EXE_NAME: &str = if cfg!(windows) { "llg.exe" } else { "llg" };
 
 pub fn default_home() -> PathBuf {
     if let Ok(value) = env::var("LLG_HOME") {
@@ -62,10 +53,6 @@ pub struct Layout {
     pub home: PathBuf,
     pub config_dir: PathBuf,
     pub platform_dir: PathBuf,
-    pub bin_dir: PathBuf,
-    #[allow(dead_code)]
-    pub throne_dir: PathBuf,
-    pub self_exe: PathBuf,
 }
 
 impl Layout {
@@ -73,41 +60,21 @@ impl Layout {
         let client_dir = home.join("client");
         let config_dir = client_dir.join("config");
         #[cfg(target_os = "windows")]
-        let (platform_name, throne_name) = ("windows", "Throne");
+        let platform_name = "windows";
         #[cfg(target_os = "linux")]
-        let (platform_name, throne_name) = ("linux", "Throne");
+        let platform_name = "linux";
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-        let (platform_name, throne_name) = ("unknown", "Throne");
-
+        let platform_name = "unknown";
         let platform_dir = client_dir.join(platform_name);
-        let bin_dir = platform_dir.join("bin");
-        let throne_dir = platform_dir.join(throne_name);
-        let self_exe = home.join(EXE_NAME);
-
         Self {
             home,
             config_dir,
             platform_dir,
-            bin_dir,
-            throne_dir,
-            self_exe,
         }
     }
 
     pub fn wireguard_conf(&self) -> PathBuf {
         self.config_dir.join("wireguard.conf")
-    }
-
-    pub fn endpoint_json(&self) -> PathBuf {
-        self.config_dir.join("endpoint.json")
-    }
-
-    pub fn dummy_socks_json(&self) -> PathBuf {
-        self.config_dir.join("dummy-socks.json")
-    }
-
-    pub fn template_db(&self) -> PathBuf {
-        self.config_dir.join("throne-template.db")
     }
 
     pub fn deps_dir(&self) -> PathBuf {
@@ -118,7 +85,6 @@ impl Layout {
     pub fn kernel_wg_conf(&self) -> PathBuf {
         self.platform_dir.join("llg-wg.conf")
     }
-
 }
 
 #[cfg(unix)]
@@ -141,50 +107,6 @@ fn set_mode(_path: &Path, _executable: bool, _secret: bool) -> io::Result<()> {
 
 pub fn set_file_mode(path: &Path, executable: bool, secret: bool) -> io::Result<()> {
     set_mode(path, executable, secret)
-}
-
-fn install_asset(
-    path: &Path,
-    data: &[u8],
-    executable: bool,
-    secret: bool,
-    if_missing_only: bool,
-) -> Result<(), String> {
-    let exists = path.is_file();
-    let mut write = !exists;
-    if exists && !if_missing_only {
-        if data.len() <= 2 * 1024 * 1024 {
-            write = fs::read(path).map(|current| current != data).unwrap_or(true);
-        } else {
-            write = fs::metadata(path)
-                .map(|meta| meta.len() != data.len() as u64)
-                .unwrap_or(true);
-        }
-    }
-
-    if write {
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("invalid asset path: {}", path.display()))?;
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("asset");
-        let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
-        fs::write(&tmp, data)
-            .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
-        set_mode(&tmp, executable, secret)
-            .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-        fs::rename(&tmp, path)
-            .map_err(|err| format!("failed to install {}: {}", path.display(), err))?;
-    } else {
-        set_mode(path, executable, secret)
-            .map_err(|err| format!("failed to set permissions on {}: {}", path.display(), err))?;
-    }
-
-    Ok(())
 }
 
 pub struct StagedWrite {
@@ -260,51 +182,11 @@ pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, 
     }
 }
 
-fn install_self(layout: &Layout) -> Result<(), String> {
-    let current = env::current_exe().map_err(|err| format!("cannot locate current executable: {err}"))?;
-    let current = fs::canonicalize(&current).unwrap_or(current);
-    let dest = &layout.self_exe;
-    if dest.is_file() {
-        let dest_canonical = fs::canonicalize(dest).unwrap_or_else(|_| dest.clone());
-        if dest_canonical == current {
-            let _ = set_file_mode(dest, true, false);
-            return Ok(());
-        }
-    }
-
-    let dest_len = fs::metadata(dest).map(|m| m.len()).ok();
-    let src_len = fs::metadata(&current).map(|m| m.len()).ok();
-    if dest_len.is_some() && dest_len == src_len {
-        let _ = set_file_mode(dest, true, false);
-        return Ok(());
-    }
-
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    }
-    let tmp = dest.with_file_name(format!(".{}.tmp-{}", EXE_NAME, std::process::id()));
-    fs::copy(&current, &tmp)
-        .map_err(|err| format!("failed to copy launcher into {}: {}", layout.home.display(), err))?;
-    set_file_mode(&tmp, true, false)
-        .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-    fs::rename(&tmp, dest)
-        .map_err(|err| format!("failed to install {}: {}", dest.display(), err))?;
-    Ok(())
-}
-
-pub fn ensure_extracted(layout: &Layout) -> Result<(), String> {
+pub fn ensure_dirs(layout: &Layout) -> Result<(), String> {
     fs::create_dir_all(&layout.config_dir)
         .map_err(|err| format!("failed to create {}: {}", layout.config_dir.display(), err))?;
     fs::create_dir_all(&layout.platform_dir)
         .map_err(|err| format!("failed to create {}: {}", layout.platform_dir.display(), err))?;
-    fs::create_dir_all(&layout.bin_dir)
-        .map_err(|err| format!("failed to create {}: {}", layout.bin_dir.display(), err))?;
-
-    install_asset(&layout.dummy_socks_json(), DUMMY_SOCKS, false, false, false)?;
-    install_asset(&layout.template_db(), TEMPLATE_DB, false, true, false)?;
-
-    install_self(layout)?;
     Ok(())
 }
 
@@ -337,6 +219,23 @@ mod tests {
     }
 
     #[test]
+    fn layout_dirs_are_runtime_only_and_do_not_extract_templates() {
+        let tmp = TempDir::new().unwrap();
+        let layout = Layout::new(tmp.path().join("home"));
+        ensure_dirs(&layout).unwrap();
+        assert!(layout.config_dir.is_dir());
+        assert!(layout.platform_dir.is_dir());
+        assert_eq!(layout.wireguard_conf(), layout.config_dir.join("wireguard.conf"));
+        assert_eq!(layout.deps_dir(), layout.home.join("deps"));
+        let config_entries: Vec<_> = fs::read_dir(&layout.config_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert!(config_entries.is_empty(), "unexpected config entries: {config_entries:?}");
+    }
+
+    #[test]
     fn staged_write_does_not_replace_until_commit() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("config/llg-wg.conf");
@@ -350,5 +249,4 @@ mod tests {
             .unwrap()
             .is_none());
     }
-
 }

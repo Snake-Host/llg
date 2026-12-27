@@ -9,16 +9,12 @@ mod ops;
 mod platform;
 mod settings;
 mod singbox_config;
-mod throne_db;
 mod tiers;
 mod wgconfig;
 
 use assets::Layout;
 use std::env;
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -108,10 +104,6 @@ pub fn parse_cli_command(args: &[String]) -> Result<CliCommand, String> {
         [first, second, path] if first == "diagnostics" && second == "export" => {
             Ok(CliCommand::DiagnosticsExport(Some(PathBuf::from(path))))
         }
-        [first, ..] if first == "extra-core" => Err(
-            "`extra-core` has been removed; LLG now manages sing-box, speederv2, and WireGuard itself."
-                .to_string(),
-        ),
         [first, ..] => Err(format!(
             "unknown command '{first}'. Run 'llg --help' for usage."
         )),
@@ -150,7 +142,7 @@ fn run_cli() -> Result<(), String> {
                     return Ok(());
                 }
             }
-            assets::ensure_extracted(&layout)?;
+            assets::ensure_dirs(&layout)?;
             gui::run(layout)
         }
         CliCommand::Setup(wg_config) => {
@@ -420,16 +412,8 @@ fn print_status(layout: &Layout) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub(crate) mod win {
     use super::*;
-    use std::path::Path;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-    pub fn hide_console(cmd: &mut Command) {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     #[link(name = "shell32")]
     extern "system" {
@@ -480,215 +464,6 @@ pub(crate) mod win {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn run_powershell(script: &str) -> Result<String, String> {
-        run_powershell_with_env(script, &[])
-    }
-
-    pub(crate) fn run_powershell_with_env(
-        script: &str,
-        envs: &[(&str, &str)],
-    ) -> Result<String, String> {
-        let wrapped = crate::platform::wrap_powershell_script(script);
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &wrapped,
-        ]);
-        for (key, value) in envs {
-            cmd.env(key, value);
-        }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let output = cmd
-            .output()
-            .map_err(|err| format!("failed to run powershell.exe: {err}"))?;
-        let stdout = crate::platform::decode_powershell_stdout(&output.stdout);
-        let stderr = crate::platform::decode_powershell_stdout(&output.stderr);
-        if !output.status.success() {
-            return Err(if !stderr.is_empty() { stderr } else { stdout });
-        }
-        Ok(stdout)
-    }
-
-    pub(crate) fn throne_running_checked() -> Result<bool, String> {
-        let script = "$p = @(Get-Process -Name 'Throne','ThroneCore' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name); if ($p.Count -gt 0 -and $p[0]) { $p[0] }; exit 0";
-        run_powershell(script).map(|output| !output.trim().is_empty())
-    }
-
-    pub fn throne_running() -> bool {
-        throne_running_checked().unwrap_or(true)
-    }
-
-    pub fn lan_ipv4() -> Result<String, String> {
-        let script = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$tunnelPattern = 'WireGuard|sing-tun|Wintun|TAP-Windows|OpenVPN|utun|^llg-wg$|^throne-tun$|^wg\d*$'
-$found = ''
-try {
-    $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction Stop | Sort-Object @{ Expression = { [int]$_.RouteMetric + [int]$_.InterfaceMetric } }
-    foreach ($route in $routes) {
-        $adapter = Get-NetAdapter -InterfaceIndex $route.ifIndex -ErrorAction SilentlyContinue
-        if (-not $adapter) { continue }
-        $desc = [string]$adapter.InterfaceDescription
-        $alias = [string]$adapter.InterfaceAlias
-        if ($desc -match $tunnelPattern -or $alias -match $tunnelPattern) { continue }
-        $candidateIp = Get-NetIPAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1 -ExpandProperty IPAddress
-        if ($candidateIp) { $found = [string]$candidateIp; break }
-    }
-} catch {}
-if (-not $found) {
-    try {
-        $hostIp = [System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.IPAddressToString -notlike '169.254.*' -and $_.IPAddressToString -ne '127.0.0.1' } | Select-Object -First 1 -ExpandProperty IPAddressToString
-        if ($hostIp) { $found = [string]$hostIp }
-    } catch {}
-}
-if (-not $found) { $found = '127.0.0.1' }
-Write-Output $found
-"#;
-        let output = run_powershell(script)?;
-        let ip = output.lines().last().unwrap_or("").trim().to_string();
-        crate::platform::validate_lan_ipv4(&ip)
-    }
-
-    #[allow(dead_code)]
-    pub struct TunnelInfo {
-        pub adapter: String,
-        pub address: String,
-        pub interface_index: i32,
-        pub route_metric: i32,
-    }
-
-    pub fn ensure_tunnel(conf_path: &Path) -> Result<TunnelInfo, String> {
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-$confPath = $env:LLG_CONF_PATH
-$serviceName = 'WireGuardTunnel$llg-wg'
-$adapterName = 'llg-wg'
-$wgExe = 'C:\Program Files\WireGuard\wireguard.exe'
-$routeMetric = 5000
-try {
-    if (-not (Test-Path -LiteralPath $confPath)) { throw "Kernel WireGuard config not found: $confPath. Run setup first." }
-    if (-not (Test-Path -LiteralPath $wgExe)) { throw "WireGuard for Windows is not installed ($wgExe missing). Run Set up LLG / Check for updates in the LLG app (or llg setup) to install it." }
-    $wmi = Get-CimInstance Win32_Service -Filter ("Name='" + $serviceName.Replace("'", "''") + "'") -ErrorAction SilentlyContinue
-    if ($wmi) {
-        $registered = ([string]$wmi.PathName).Replace('"', '').Replace('/', '\')
-        $wanted = $confPath.Replace('/', '\')
-        if ($registered.IndexOf($wanted, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-            # Stale registration (for example a tunnel service installed earlier from another
-            # bundle path). wireguard.exe stores the config path when the service is installed,
-            # so the old service must be uninstalled and reinstalled with the current path.
-            & $wgExe /uninstalltunnelservice 'llg-wg' 2>&1 | Out-Null
-            $deadline = (Get-Date).AddSeconds(15)
-            while ((Get-Date) -lt $deadline -and (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 400 }
-            Start-Sleep -Milliseconds 500
-            $wmi = $null
-        }
-    }
-    $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    if (-not $svc) {
-        & $wgExe /installtunnelservice $confPath | Out-Null
-        Start-Sleep -Milliseconds 800
-        $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-        if (-not $svc) { throw "wireguard.exe /installtunnelservice did not create the tunnel service '$serviceName'." }
-        $deadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $deadline -and $svc.Status -ne 'Running') { Start-Sleep -Milliseconds 200; $svc.Refresh() }
-        if ($svc.Status -ne 'Running') { throw "WireGuard tunnel service '$serviceName' did not start (status: $($svc.Status))." }
-    } else {
-        $needRestart = $false
-        if ($wmi -and [int]$wmi.ProcessId -gt 0) {
-            $proc = Get-Process -Id ([int]$wmi.ProcessId) -ErrorAction SilentlyContinue
-            if ($proc -and (Get-Item -LiteralPath $confPath).LastWriteTime -gt $proc.StartTime.AddSeconds(1)) { $needRestart = $true }
-        }
-        if ($needRestart) {
-            Restart-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 800
-        } elseif ($svc.Status -ne 'Running') {
-            Start-Service -Name $serviceName
-        }
-    }
-    $adapter = $null
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline) {
-        $adapter = Get-NetAdapter -Name $adapterName -ErrorAction SilentlyContinue
-        if ($adapter -and $adapter.Status -eq 'Up') { break }
-        Start-Sleep -Milliseconds 500
-    }
-    if (-not $adapter) { throw "Kernel WireGuard adapter '$adapterName' did not come up." }
-    $idx = [int]$adapter.ifIndex
-    $ip = $null
-    $deadline = (Get-Date).AddSeconds(10)
-    while ((Get-Date) -lt $deadline) {
-        $ip = Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($ip) { break }
-        Start-Sleep -Milliseconds 400
-    }
-    if (-not $ip) { throw "Kernel WireGuard adapter '$adapterName' has no IPv4 address." }
-    $route = Get-NetRoute -InterfaceIndex $idx -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue
-    if (-not $route) {
-        New-NetRoute -DestinationPrefix '0.0.0.0/0' -InterfaceIndex $idx -NextHop '0.0.0.0' -RouteMetric $routeMetric -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-    } elseif ([int]$route.RouteMetric -ne $routeMetric) {
-        Set-NetRoute -InterfaceIndex $idx -DestinationPrefix '0.0.0.0/0' -RouteMetric $routeMetric -PolicyStore ActiveStore -ErrorAction SilentlyContinue
-    }
-    try {
-        Set-Service -Name $serviceName -StartupType Manual -ErrorAction Stop
-    } catch {
-        & $wgExe /uninstalltunnelservice 'llg-wg' 2>&1 | Out-Null
-        throw
-    }
-    Write-Output ("LLG_TUNNEL_OK|" + $adapterName + "|" + $ip.IPAddress + "|" + $idx + "|" + $routeMetric)
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-}
-"#;
-        let wrapped = crate::platform::wrap_powershell_script(script);
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &wrapped,
-        ]);
-        cmd.env("LLG_CONF_PATH", conf_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let output = cmd
-            .output()
-            .map_err(|err| format!("failed to run powershell.exe: {err}"))?;
-        let stdout = crate::platform::decode_powershell_stdout(&output.stdout);
-        let stderr = crate::platform::decode_powershell_stdout(&output.stderr);
-        if !output.status.success() {
-            return Err(if stderr.is_empty() { stdout } else { stderr });
-        }
-        for line in stdout.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("LLG_TUNNEL_OK|") {
-                let parts: Vec<&str> = rest.split('|').collect();
-                if parts.len() >= 4 {
-                    return Ok(TunnelInfo {
-                        adapter: parts[0].to_string(),
-                        address: parts[1].to_string(),
-                        interface_index: parts[2].parse().unwrap_or(0),
-                        route_metric: parts[3].parse().unwrap_or(5000),
-                    });
-                }
-            }
-        }
-        Err(format!(
-            "unexpected output from kernel WireGuard helper: {stdout}"
-        ))
     }
 
     #[repr(C)]
@@ -794,7 +569,7 @@ mod cli_overhaul_tests {
     use super::*;
 
     #[test]
-    fn parse_cli_command_accepts_new_commands_and_rejects_extra_core() {
+    fn parse_cli_command_accepts_new_commands_and_rejects_unknown() {
         assert_eq!(parse_cli_command(&[]).unwrap(), CliCommand::Gui);
         assert_eq!(
             parse_cli_command(&["diagnostics".to_string(), "export".to_string()]).unwrap(),
@@ -809,7 +584,7 @@ mod cli_overhaul_tests {
             .unwrap(),
             CliCommand::DiagnosticsExport(Some(PathBuf::from("out.zip")))
         );
-        assert!(parse_cli_command(&["extra-core".to_string(), "C3".to_string()]).is_err());
+        assert!(parse_cli_command(&["legacy-client".to_string(), "C3".to_string()]).is_err());
         assert!(parse_cli_command(&["C3".to_string(), "T5".to_string()]).is_err());
         assert_eq!(
             parse_cli_command(&["setup".to_string(), "--wg-config".to_string(), "x.conf".to_string()])

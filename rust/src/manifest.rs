@@ -258,9 +258,20 @@ mod tests {
     }
 
     #[test]
+    fn embedded_manifest_omits_throne() {
+        let manifest = Manifest::embedded().unwrap();
+        assert!(!manifest.components.contains_key("throne"));
+        let windows =
+            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json")).unwrap();
+        let mut keys: Vec<&str> = windows.components.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["sing-box", "speederv2", "wireguard"]);
+    }
+
+    #[test]
     fn embedded_manifest_parses() {
         let manifest = Manifest::embedded().unwrap();
-        for name in ["throne", "speederv2", "sing-box"] {
+        for name in ["speederv2", "sing-box"] {
             let component = manifest.components.get(name).unwrap_or_else(|| panic!("missing {name}"));
             assert!(!component.paths.is_empty(), "{name} has no paths");
             assert_eq!(component.sha256.len(), 64, "{name} sha256 length");
@@ -308,7 +319,7 @@ mod tests {
     fn windows_manifest_parses_on_all_hosts() {
         let manifest =
             Manifest::parse(include_str!("../../client/runtime-manifest-windows.json")).unwrap();
-        for name in ["throne", "speederv2", "sing-box", "wireguard"] {
+        for name in ["speederv2", "sing-box", "wireguard"] {
             assert!(manifest.components.contains_key(name), "missing {name}");
         }
         assert_eq!(manifest.components["wireguard"].archive, ArchiveKind::Msi);
@@ -321,15 +332,6 @@ mod tests {
         assert_eq!(
             manifest.components["wireguard"].sha256,
             "7bfed60ad61b785c914b38b61555a975488e1d3ec472dbfb2fcdf498fca75242"
-        );
-        assert_eq!(manifest.components["throne"].version, "1.4.7");
-        assert_eq!(
-            manifest.components["throne"].paths,
-            vec!["Throne.exe", "ThroneCore.exe"]
-        );
-        assert_eq!(
-            manifest.components["throne"].sha256,
-            "0d5934d6dcf7a380bcb7c27fdddc57203ef2617244396d6ff0ff2a790207d9d6"
         );
         assert_eq!(manifest.components["speederv2"].version, "20261202.0");
         assert_eq!(manifest.components["speederv2"].paths, vec!["speederv2.exe"]);
