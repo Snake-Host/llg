@@ -15,6 +15,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+pub fn require_display(_display: Option<&str>, _wayland: Option<&str>) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn require_display(display: Option<&str>, wayland: Option<&str>) -> Result<(), String> {
     let has_display = display.map(|value| !value.trim().is_empty()).unwrap_or(false);
     let has_wayland = wayland.map(|value| !value.trim().is_empty()).unwrap_or(false);
@@ -162,6 +168,7 @@ struct LlgApp {
     config: Option<WgConfig>,
     db_configured: bool,
     throne_running: bool,
+    tunnel_present: bool,
     vps_addr: Option<String>,
     prereq_notes: Vec<String>,
     suggested_config: Option<PathBuf>,
@@ -212,6 +219,7 @@ impl LlgApp {
             config: None,
             db_configured: false,
             throne_running: false,
+            tunnel_present: false,
             vps_addr: None,
             prereq_notes: Vec::new(),
             suggested_config,
@@ -254,6 +262,7 @@ impl LlgApp {
         self.db_configured =
             throne_db::is_configured(&platform::portable_throne_db_path(&self.layout));
         self.throne_running = platform::throne_running_for_layout(&self.layout);
+        self.tunnel_present = platform::tunnel_present_for_layout(&self.layout);
         self.prereq_notes = platform::prerequisite_guidance();
         self.routed_apps = ops::list_routed_apps(&self.layout).unwrap_or_default();
         self.tier_selection = ops::get_tier_selection(&self.layout)
@@ -263,7 +272,7 @@ impl LlgApp {
     }
 
     fn can_edit_routing(&self) -> bool {
-        !self.busy && !self.throne_running && self.db_configured
+        !self.busy && !self.throne_running && !self.tunnel_present && self.db_configured
     }
 
     fn sync_throne_state(&mut self) {
@@ -273,9 +282,11 @@ impl LlgApp {
         }
         self.last_throne_check = Some(now);
         let running = platform::throne_running_for_layout(&self.layout);
-        if running != self.throne_running {
+        let tunnel = platform::tunnel_present_for_layout(&self.layout);
+        if running != self.throne_running || tunnel != self.tunnel_present {
             self.throne_running = running;
-            if !running {
+            self.tunnel_present = tunnel;
+            if !running && !tunnel {
                 self.refresh();
             }
         }
@@ -496,6 +507,14 @@ fn build_add_candidate(
 
 const THRONE_POLL_INTERVAL: Duration = Duration::from_millis(750);
 
+fn start_throne_enabled(busy: bool, deps_ready: bool, throne_running: bool) -> bool {
+    !busy && deps_ready && !throne_running
+}
+
+fn stop_throne_enabled(busy: bool, throne_running: bool, tunnel_present: bool) -> bool {
+    !busy && (throne_running || tunnel_present)
+}
+
 fn should_poll_throne(last: Option<Instant>, now: Instant) -> bool {
     last.map(|checked| now.duration_since(checked) >= THRONE_POLL_INTERVAL)
         .unwrap_or(true)
@@ -535,9 +554,13 @@ impl eframe::App for LlgApp {
                     for dep in &self.deps {
                         ui.horizontal(|ui| {
                             ui.monospace(&dep.name);
+                            let installed_label = dep.installed.as_deref().unwrap_or(if dep.ready {
+                                "detected"
+                            } else {
+                                "none"
+                            });
                             ui.label(format!(
-                                "installed {} / target {}",
-                                dep.installed.as_deref().unwrap_or("none"),
+                                "installed {installed_label} / target {}",
                                 dep.target
                             ));
                             if dep.ready {
@@ -679,8 +702,8 @@ impl eframe::App for LlgApp {
                     ));
                     if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
                         ui.label(hint);
-                    } else if self.throne_running {
-                        ui.label("Close Throne to change tiers and applications.");
+                    } else if self.throne_running || self.tunnel_present {
+                        ui.label("Stop Throne to change tiers and applications.");
                     }
                     if let Some(selection) = requested_tier {
                         self.start_worker(Action::SetTier(selection), &ctx);
@@ -725,18 +748,20 @@ impl eframe::App for LlgApp {
                     }
                     if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
                         ui.label(hint);
-                    } else if self.throne_running {
-                        ui.label("Close Throne to change tiers and applications.");
+                    } else if self.throne_running || self.tunnel_present {
+                        ui.label("Stop Throne to change tiers and applications.");
                     }
                 });
                 ui.add_space(8.0);
                 ui.group(|ui| {
                     ui.heading("Throne");
-                    ui.label(if self.throne_running {
-                        "Throne is running."
+                    if self.throne_running {
+                        ui.label("Throne is running.");
+                    } else if self.tunnel_present {
+                        ui.label("LLG tunnel service is still running.");
                     } else {
-                        "Throne is not running."
-                    });
+                        ui.label("Throne is not running.");
+                    }
                     let ready = self.deps_ready();
                     if !ready {
                         ui.label("Install dependencies before starting Throne.");
@@ -746,7 +771,7 @@ impl eframe::App for LlgApp {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                !self.busy && ready && !self.throne_running,
+                                start_throne_enabled(self.busy, ready, self.throne_running),
                                 egui::Button::new("Start Throne"),
                             )
                             .clicked()
@@ -755,7 +780,11 @@ impl eframe::App for LlgApp {
                         }
                         if ui
                             .add_enabled(
-                                !self.busy && self.throne_running,
+                                stop_throne_enabled(
+                                    self.busy,
+                                    self.throne_running,
+                                    self.tunnel_present,
+                                ),
                                 egui::Button::new("Stop Throne"),
                             )
                             .clicked()
@@ -1333,6 +1362,17 @@ mod tests {
         let err = run_action_with_running(Action::StopThrone, &layout, &manifest, false, &mut |_| {})
             .unwrap_err();
         assert!(err.contains("not running"), "error was: {err}");
+    }
+
+    #[test]
+    fn throne_button_gating_accounts_for_orphan_tunnel() {
+        assert!(!stop_throne_enabled(false, false, false));
+        assert!(stop_throne_enabled(false, true, false));
+        assert!(stop_throne_enabled(false, false, true));
+        assert!(!stop_throne_enabled(true, true, true));
+        assert!(start_throne_enabled(false, true, false));
+        assert!(!start_throne_enabled(false, true, true));
+        assert!(!start_throne_enabled(false, false, false));
     }
 
 }

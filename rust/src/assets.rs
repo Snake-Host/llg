@@ -12,23 +12,6 @@ use std::path::{Path, PathBuf};
 pub const DUMMY_SOCKS: &[u8] = include_bytes!("../../client/config/dummy-socks.json");
 pub const TEMPLATE_DB: &[u8] = include_bytes!("../../client/config/throne-template.db");
 
-#[cfg(target_os = "windows")]
-pub const WIN_THRONE_EXE: &[u8] = include_bytes!("../../client/windows/Throne/Throne.exe");
-#[cfg(target_os = "windows")]
-pub const WIN_THRONE_CORE_EXE: &[u8] =
-    include_bytes!("../../client/windows/Throne/ThroneCore.exe");
-#[cfg(target_os = "windows")]
-pub const WIN_LIBCRONET_DLL: &[u8] =
-    include_bytes!("../../client/windows/Throne/libcronet.dll");
-#[cfg(target_os = "windows")]
-pub const WIN_UPDATER_EXE: &[u8] = include_bytes!("../../client/windows/Throne/updater.exe");
-#[cfg(target_os = "windows")]
-pub const WIN_SPEEDERV2_EXE: &[u8] = include_bytes!("../../client/windows/bin/speederv2.exe");
-#[cfg(target_os = "windows")]
-pub const WIN_SING_BOX_EXE: &[u8] = include_bytes!("../../client/windows/bin/sing-box.exe");
-#[cfg(target_os = "windows")]
-pub const WIN_SQLITE3_EXE: &[u8] = include_bytes!("../../client/windows/bin/sqlite3.exe");
-
 pub const EXE_NAME: &str = if cfg!(windows) { "llg.exe" } else { "llg" };
 
 pub fn default_home() -> PathBuf {
@@ -136,23 +119,6 @@ impl Layout {
         self.platform_dir.join("llg-wg.conf")
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn extra_core_binaries(&self) -> (PathBuf, PathBuf) {
-        #[cfg(target_os = "windows")]
-        {
-            (
-                self.bin_dir.join("speederv2.exe"),
-                self.bin_dir.join("sing-box.exe"),
-            )
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            (
-                self.bin_dir.join("speederv2"),
-                self.bin_dir.join("sing-box"),
-            )
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -292,62 +258,6 @@ pub fn ensure_extracted(layout: &Layout) -> Result<(), String> {
 
     install_asset(&layout.dummy_socks_json(), DUMMY_SOCKS, false, false, false)?;
     install_asset(&layout.template_db(), TEMPLATE_DB, false, true, false)?;
-
-    #[cfg(target_os = "windows")]
-    {
-        fs::create_dir_all(&layout.throne_dir)
-            .map_err(|err| format!("failed to create {}: {}", layout.throne_dir.display(), err))?;
-        install_asset(&layout.throne_dir.join("Throne.exe"), WIN_THRONE_EXE, true, false, false)?;
-        install_asset(
-            &layout.throne_dir.join("ThroneCore.exe"),
-            WIN_THRONE_CORE_EXE,
-            true,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.throne_dir.join("libcronet.dll"),
-            WIN_LIBCRONET_DLL,
-            false,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.throne_dir.join("updater.exe"),
-            WIN_UPDATER_EXE,
-            true,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.bin_dir.join("speederv2.exe"),
-            WIN_SPEEDERV2_EXE,
-            true,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.bin_dir.join("sing-box.exe"),
-            WIN_SING_BOX_EXE,
-            true,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.bin_dir.join("libcronet.dll"),
-            WIN_LIBCRONET_DLL,
-            false,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.bin_dir.join("sqlite3.exe"),
-            WIN_SQLITE3_EXE,
-            true,
-            false,
-            false,
-        )?;
-    }
 
     install_self(layout)?;
     Ok(())

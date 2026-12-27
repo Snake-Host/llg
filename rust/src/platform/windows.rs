@@ -11,8 +11,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 pub fn resolve_data_dir(layout: &Layout, throne_data_env: Option<&str>) -> PathBuf {
     if let Some(value) = throne_data_env {

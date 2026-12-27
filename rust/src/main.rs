@@ -1,27 +1,20 @@
 mod assets;
 mod deps;
-#[cfg(target_os = "linux")]
 mod gui;
-mod platform;
 mod manifest;
 mod ops;
+mod platform;
 mod throne_db;
 mod wgconfig;
 
 use assets::Layout;
-#[cfg(not(target_os = "linux"))]
-use serde_json::json;
 use std::env;
 use std::fs;
 use std::io::Write;
-#[cfg(not(target_os = "linux"))]
-use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
-#[cfg(not(target_os = "linux"))]
-use wgconfig::WgConfig;
 use wgconfig::parse_wg_config;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,6 +28,15 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(target_os = "windows")]
+fn quote_cmd_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
 }
 
 fn run_cli() -> Result<(), String> {
@@ -60,52 +62,45 @@ fn run_cli() -> Result<(), String> {
     }
 
     if args.is_empty() {
+        #[cfg(target_os = "windows")]
+        {
+            if !win::is_admin() {
+                win::elevate_self("")?;
+                return Ok(());
+            }
+        }
         assets::ensure_extracted(&layout)?;
-        #[cfg(target_os = "linux")]
-        {
-            return gui::run(layout);
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            return auto_run(&layout);
-        }
+        return gui::run(layout);
     }
 
     match args[0].as_str() {
         "setup" => {
             let wg_arg = parse_setup_args(&args[1..])?;
-            #[cfg(target_os = "linux")]
+            #[cfg(target_os = "windows")]
             {
-                return setup_linux_cli(&layout, wg_arg.as_deref());
+                if !win::is_admin() {
+                    let mut params = String::from("setup");
+                    for arg in &args[1..] {
+                        params.push(' ');
+                        params.push_str(&quote_cmd_arg(arg));
+                    }
+                    win::elevate_self(&params)?;
+                    return Ok(());
+                }
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                assets::ensure_extracted(&layout)?;
-                return setup_client(&layout, wg_arg.as_deref());
-            }
+            setup_cli(&layout, wg_arg.as_deref())
         }
         "run" => {
-            #[cfg(target_os = "linux")]
+            #[cfg(target_os = "windows")]
             {
-                return run_client_linux(&layout);
+                if !win::is_admin() {
+                    win::elevate_self("run")?;
+                    return Ok(());
+                }
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                assets::ensure_extracted(&layout)?;
-                return run_client(&layout);
-            }
+            run_client(&layout)
         }
-        "status" => {
-            #[cfg(target_os = "linux")]
-            {
-                return print_status_linux(&layout);
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                assets::ensure_extracted(&layout)?;
-                return print_status(&layout);
-            }
-        }
+        "status" => print_status(&layout),
         "extra-core" => extra_core(&layout, &args[1..]),
         other => Err(format!(
             "unknown command '{other}'. Run 'llg --help' for usage."
@@ -118,23 +113,23 @@ fn print_help() {
         "LossLessGaming (LLG) client
 
 Usage:
-  llg                            Open the LLG app on Linux (Windows: configure and start)
-  llg setup [--wg-config PATH]   Install Linux dependencies and apply WireGuard config
-  llg run                        Start Throne (Linux requires setup first)
-  llg status                     Show dependency, config, and Throne state
+  llg                            Open the LLG app (Windows requests Administrator via UAC)
+  llg setup [--wg-config PATH]   Install dependencies and apply WireGuard config
+  llg run                        Ensure the tunnel and start Throne (auto-starts selected tier)
+  llg status                     Show dependency, config, and Throne state (read-only)
   llg extra-core Cx Ty           Extra Core launcher (also: llg Cx Ty)
   llg --help | --version
 
-With no arguments on Linux, llg opens the GUI (no terminal needed). In a
-headless session use `llg setup` then `llg run`.
-Windows keeps the single-file embedded flow: a wireguard.conf next to the
-binary and WireGuard for Windows installed. Linux downloads portable Throne,
-speederv2, and sing-box into LLG_HOME/deps from the GUI or `llg setup`.
+With no arguments, llg opens the LLG GUI. Linux needs a graphical session (use
+`llg setup` then `llg run` headless). Windows self-elevates via UAC; Extra Core
+runs without elevation so Throne can start it.
+Linux downloads portable Throne, speederv2, and sing-box into LLG_HOME/deps;
+Windows additionally installs WireGuard for Windows automatically when missing.
 
 Environment:
   LLG_HOME          Override LLG's data directory.
   UDPSPEEDER_VPS_ADDR  Override the VPS address used by the Extra Core.
-  THRONE_DATA_DIR   Linux: override Throne's data directory.
+  THRONE_DATA_DIR   Override Throne's portable data directory.
   XDG_CONFIG_HOME   Linux: base directory for legacy Throne config discovery."
     );
 }
@@ -174,36 +169,6 @@ fn is_extra_core_invocation(args: &[String]) -> bool {
     false
 }
 
-#[cfg(not(target_os = "linux"))]
-fn auto_run(layout: &Layout) -> Result<(), String> {
-    if !is_configured(layout) {
-        println!("LLG is not configured yet; running setup with wireguard.conf next to the binary...");
-        setup_client(layout, None)?;
-        println!();
-    }
-    run_client(layout)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn is_configured(layout: &Layout) -> bool {
-    platform_db_path(layout).is_file()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn platform_db_path(layout: &Layout) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        return layout.throne_dir.join("config").join("throne.db");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = layout;
-        return throne_db_path_linux();
-    }
-    #[allow(unreachable_code)]
-    layout.home.join("throne.db")
-}
-
 fn sidecar_wg_config() -> Result<PathBuf, String> {
     let exe = env::current_exe().map_err(|err| format!("cannot locate current executable: {err}"))?;
     let dir = exe
@@ -212,469 +177,6 @@ fn sidecar_wg_config() -> Result<PathBuf, String> {
     Ok(dir.join("wireguard.conf"))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn active_wg_config(layout: &Layout) -> Result<PathBuf, String> {
-    let sidecar = sidecar_wg_config()?;
-    let runtime = layout.wireguard_conf();
-    match (sidecar.is_file(), runtime.is_file()) {
-        (true, true) => {
-            let sidecar_mtime = fs::metadata(&sidecar).and_then(|meta| meta.modified()).ok();
-            let runtime_mtime = fs::metadata(&runtime).and_then(|meta| meta.modified()).ok();
-            if let (Some(sidecar_time), Some(runtime_time)) = (sidecar_mtime, runtime_mtime) {
-                if runtime_time > sidecar_time {
-                    return Ok(runtime);
-                }
-            }
-            Ok(sidecar)
-        }
-        (true, false) => Ok(sidecar),
-        (false, true) => Ok(runtime),
-        (false, false) => Err(format!(
-            "WireGuard config not found: place wireguard.conf next to the binary ({}) or pass --wg-config PATH",
-            sidecar.display()
-        )),
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn setup_client(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
-    let sidecar = sidecar_wg_config()?;
-    let source = match wg_arg {
-        Some(path) => PathBuf::from(path),
-        None => sidecar.clone(),
-    };
-    if !source.is_file() {
-        return Err(format!(
-            "WireGuard config not found: {}. Place wireguard.conf in the same directory as the binary, or pass --wg-config PATH.",
-            source.display()
-        ));
-    }
-    let wg = parse_wg_config(&source)?;
-    let vps_addr = wg.resolve_vps_addr();
-    let remote_dns = wg.choose_doh_resolver();
-
-    check_throne_not_running()?;
-
-    // If setup was given an explicit config, store it next to the binary for
-    // future runs too (when that directory is writable).
-    let src_canonical = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
-    let sidecar_canonical = fs::canonicalize(&sidecar).unwrap_or_else(|_| sidecar.clone());
-    if src_canonical != sidecar_canonical {
-        match fs::copy(&source, &sidecar) {
-            Ok(_) => {
-                let _ = assets::set_file_mode(&sidecar, false, true);
-            }
-            Err(err) => {
-                eprintln!(
-                    "llg: note: could not copy WireGuard config next to the binary ({}): {}",
-                    sidecar.display(),
-                    err
-                );
-            }
-        }
-    }
-
-    save_active_wg_config(&source, &layout.wireguard_conf())?;
-    write_endpoint_json(&layout.endpoint_json(), &vps_addr, &wg)?;
-
-    #[cfg(target_os = "windows")]
-    {
-        setup_windows(layout, &wg, &vps_addr, &remote_dns)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        setup_linux(layout, &wg, &vps_addr, &remote_dns)
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = (layout, wg, vps_addr, remote_dns);
-        Err("unsupported platform".to_string())
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn check_throne_not_running() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        if win::throne_running() {
-            return Err("Throne is running. Close it completely before running setup.".to_string());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn save_active_wg_config(source: &Path, bundle: &Path) -> Result<(), String> {
-    let src = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
-    let dst = fs::canonicalize(bundle).unwrap_or_else(|_| bundle.to_path_buf());
-    if src != dst {
-        fs::copy(source, bundle).map_err(|err| {
-            format!(
-                "failed to copy {} to {}: {}",
-                source.display(),
-                bundle.display(),
-                err
-            )
-        })?;
-    }
-    assets::set_file_mode(bundle, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", bundle.display(), err))?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn write_endpoint_json(path: &Path, vps_addr: &str, wg: &WgConfig) -> Result<(), String> {
-    let value = json!({
-        "vps_addr": vps_addr,
-        "wg_endpoint_host": wg.endpoint_host,
-        "wg_endpoint_port": wg.endpoint_port,
-    });
-    let mut text = serde_json::to_string_pretty(&value)
-        .map_err(|err| format!("failed to serialize endpoint.json: {err}"))?;
-    text.push('\n');
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    }
-    fs::write(path, text).map_err(|err| format!("failed to write {}: {}", path.display(), err))?;
-    assets::set_file_mode(path, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", path.display(), err))?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn prepare_throne_db(layout: &Layout, db_path: &Path) -> Result<(), String> {
-    if let Some(parent) = db_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    }
-    if db_path.is_file() {
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let backup = with_suffix(db_path, &format!(".backup-{stamp}"));
-        fs::copy(db_path, &backup)
-            .map_err(|err| format!("failed to back up Throne database: {err}"))?;
-        for suffix in ["-wal", "-shm"] {
-            let src = with_suffix(db_path, suffix);
-            if src.is_file() {
-                let dst = with_suffix(&backup, suffix);
-                let _ = fs::copy(&src, &dst);
-            }
-        }
-        println!("Backed up existing Throne database.");
-    }
-    for suffix in ["-wal", "-shm"] {
-        let stale = with_suffix(db_path, suffix);
-        if stale.exists() {
-            let _ = fs::remove_file(&stale);
-        }
-    }
-    let template = layout.template_db();
-    if !template.is_file() {
-        return Err(format!("Missing template database: {}", template.display()));
-    }
-    fs::copy(&template, db_path).map_err(|err| {
-        format!(
-            "failed to copy template database {}: {}",
-            template.display(),
-            err
-        )
-    })?;
-    assets::set_file_mode(db_path, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", db_path.display(), err))?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn exe_path_for_db(layout: &Layout) -> String {
-    layout.self_exe.to_string_lossy().replace('\\', "/")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn sql_lit(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-#[cfg(target_os = "windows")]
-fn rule_normalize_sql() -> &'static str {
-    "UPDATE route_rules
-SET process_name_json = (
-    SELECT json_group_array(
-        CASE WHEN value NOT LIKE '%.%' AND value NOT LIKE '%*%'
-             THEN value || '.exe' ELSE value END)
-    FROM json_each(route_rules.process_name_json)
-)
-WHERE process_name_json IS NOT NULL
-  AND process_name_json NOT IN ('', '[]', 'null')
-  AND EXISTS (
-    SELECT 1 FROM json_each(route_rules.process_name_json)
-    WHERE value NOT LIKE '%.%' AND value NOT LIKE '%*%'
-  );"
-}
-
-#[cfg(not(target_os = "linux"))]
-fn settings_sql(exe_path: &str, remote_dns: &str) -> Vec<String> {
-    let paths_json = serde_json::to_string(&vec![exe_path.to_string()])
-        .unwrap_or_else(|_| "[]".to_string());
-    vec![
-        "UPDATE settings SET value = '2' WHERE key = 'current_group';".to_string(),
-        "UPDATE settings SET value = '15' WHERE key = 'remember_id';".to_string(),
-        "UPDATE settings SET value = 'true' WHERE key = 'tun_mode_enabled';".to_string(),
-        format!(
-            "UPDATE settings SET value = {} WHERE key = 'remote_dns';",
-            sql_lit(remote_dns)
-        ),
-        format!(
-            "UPDATE settings SET value = {} WHERE key = 'extra_core_paths';",
-            sql_lit(&paths_json)
-        ),
-    ]
-}
-
-#[cfg(target_os = "windows")]
-fn setup_windows(
-    layout: &Layout,
-    wg: &WgConfig,
-    vps_addr: &str,
-    remote_dns: &str,
-) -> Result<(), String> {
-    let peer = win::lan_ipv4()?;
-    if peer.trim().is_empty() || peer == "127.0.0.1" {
-        return Err(
-            "Could not detect this PC's LAN IPv4 address for the local WireGuard peer.".to_string(),
-        );
-    }
-
-    let conf_path = layout.kernel_wg_conf();
-    let kernel_text = wg.render_kernel_config(&peer)?;
-    assets::write_if_changed(&conf_path, kernel_text.as_bytes(), false)?;
-
-    let db_path = platform_db_path(layout);
-    prepare_throne_db(layout, &db_path)?;
-
-    let exe_path = exe_path_for_db(layout);
-    let direct_json = r#"{"type":"direct","tag":"llg-wg","bind_interface":"llg-wg"}"#;
-    let mut statements = vec!["BEGIN IMMEDIATE;".to_string()];
-    statements.push(format!(
-        "UPDATE profiles SET type = 'direct', name = 'llg-wg (kernel backend)', outbound_json = {} WHERE id = 64;",
-        sql_lit(direct_json)
-    ));
-    statements.push(format!(
-        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', {}) WHERE type = 'extracore';",
-        sql_lit(&exe_path)
-    ));
-    statements.push(rule_normalize_sql().to_string());
-    statements.extend(settings_sql(&exe_path, remote_dns));
-    statements.push("COMMIT;".to_string());
-    let sql = statements.join("\n");
-
-    let sqlite = layout.bin_dir.join("sqlite3.exe");
-    win::sqlite_exec(&sqlite, &db_path, &sql)?;
-    let count_query = format!(
-        "SELECT count(*) FROM profiles WHERE type='extracore' AND json_extract(outbound_json, '$.extra_core_path') = {};",
-        sql_lit(&exe_path)
-    );
-    let count_text = win::sqlite_scalar(&sqlite, &db_path, &count_query)?;
-    let count: usize = count_text.trim().parse().unwrap_or(0);
-
-    let tunnel_note = if win::is_admin() {
-        match win::ensure_tunnel(&conf_path) {
-            Ok(info) => format!(
-                "kernel tunnel {} running ({}, interface {})",
-                info.adapter, info.address, info.interface_index
-            ),
-            Err(err) => format!("not started yet: {err}"),
-        }
-    } else {
-        String::new()
-    };
-
-    println!();
-    println!("Throne portable setup complete.");
-    println!("WireGuard config: {}", layout.wireguard_conf().display());
-    println!("Address(es): {}", wg.address.join(", "));
-    println!(
-        "Endpoint: {}:{} -> VPS address {}",
-        wg.endpoint_host, wg.endpoint_port, vps_addr
-    );
-    println!(
-        "MTU: {}  Keepalive: {}s",
-        wg.mtu,
-        wg.effective_keepalive_windows()
-    );
-    println!(
-        "Kernel WireGuard tunnel: llg-wg (WireGuardNT) -> local peer {}:3333",
-        peer
-    );
-    println!("Kernel WireGuard config: {}", conf_path.display());
-    if !tunnel_note.is_empty() {
-        println!("Kernel WireGuard status: {tunnel_note}");
-    }
-    if wg.configured_mtu != wg.mtu {
-        println!(
-            "  (clamped from {} to {} for UDPspeeder overhead)",
-            wg.configured_mtu, wg.mtu
-        );
-    }
-    println!("Remote DNS: {remote_dns}");
-    println!("Database: {}", db_path.display());
-    println!("Configured Extra Core profiles: {count} / 64");
-    println!();
-    println!("Next steps:");
-    println!(
-        "  1. Run `{} run` (or double-click {}). It requests Administrator rights, starts the kernel WireGuard tunnel (llg-wg), and opens Throne.",
-        assets::EXE_NAME,
-        assets::EXE_NAME
-    );
-    println!("     (WireGuard for Windows must be installed: C:\\Program Files\\WireGuard\\wireguard.exe)");
-    println!("  2. Make sure 'Tun mode' is ticked.");
-    println!("  3. Pick a Server T0..T7 tab and a C0-Sx..C7-Sx row, then click Start.");
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_client(layout: &Layout) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        return run_windows(layout);
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = layout;
-        Err("unsupported platform".to_string())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn run_windows(layout: &Layout) -> Result<(), String> {
-    if !win::is_admin() {
-        println!("Requesting administrator privileges...");
-        return win::elevate_self("run");
-    }
-
-    let db_path = platform_db_path(layout);
-    if !db_path.is_file() {
-        return Err("Throne is not configured yet. Run `llg.exe setup` first.".to_string());
-    }
-
-    let conf_path = layout.kernel_wg_conf();
-    match active_wg_config(layout) {
-        Ok(wg_source) => {
-            let wg = parse_wg_config(&wg_source)?;
-            let peer = win::lan_ipv4()?;
-            let kernel_text = wg.render_kernel_config(&peer)?;
-            assets::write_if_changed(&conf_path, kernel_text.as_bytes(), false)?;
-            println!(
-                "Kernel WireGuard config: {} (peer {}:3333, MTU {})",
-                conf_path.display(),
-                peer,
-                wg.mtu
-            );
-        }
-        Err(_) if conf_path.is_file() => {}
-        Err(err) => {
-            return Err(format!(
-                "{err}. Place wireguard.conf next to llg.exe and run setup again."
-            ));
-        }
-    }
-
-    match win::ensure_tunnel(&conf_path) {
-        Ok(info) => {
-            println!(
-                "Kernel WireGuard tunnel ready: {} ({}, interface {}, route metric {})",
-                info.adapter, info.address, info.interface_index, info.route_metric
-            );
-        }
-        Err(err) => {
-            let log_path = layout.platform_dir.join("run-throne-admin-error.log");
-            let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-            {
-                let _ = writeln!(file, "{stamp} {err}");
-            }
-            println!("Kernel WireGuard setup failed: {err}");
-            println!(
-                "Throne was not started. Fix the issue above (or see {}) and run again.",
-                log_path.display()
-            );
-            thread::sleep(Duration::from_secs(6));
-            return Err("kernel WireGuard setup failed".to_string());
-        }
-    }
-
-    let throne = layout.throne_dir.join("Throne.exe");
-    Command::new(&throne)
-        .current_dir(&layout.throne_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("failed to start {}: {}", throne.display(), err))?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn print_status(layout: &Layout) -> Result<(), String> {
-    println!("LLG {} ({})", VERSION, env::consts::OS);
-    println!("Home: {}", layout.home.display());
-    println!("Launcher: {}", layout.self_exe.display());
-    println!("Extra Core binaries: {}", layout.bin_dir.display());
-    if let Ok(sidecar) = sidecar_wg_config() {
-        println!(
-            "Config next to binary: {} ({})",
-            sidecar.display(),
-            if sidecar.is_file() { "present" } else { "missing" }
-        );
-    }
-    match active_wg_config(layout) {
-        Ok(config_path) => {
-            println!("Active config: {}", config_path.display());
-            if let Ok(wg) = parse_wg_config(&config_path) {
-                println!("WireGuard address: {}", wg.address.join(", "));
-                println!(
-                    "WireGuard endpoint: {}:{} (VPS {})",
-                    wg.endpoint_host,
-                    wg.endpoint_port,
-                    wg.resolve_vps_addr()
-                );
-                println!("WireGuard MTU: {}  keepalive: {}", wg.mtu, wg.keepalive);
-            }
-        }
-        Err(err) => println!("Active config: missing ({err})"),
-    }
-    let db_path = platform_db_path(layout);
-    println!(
-        "Throne database: {} ({})",
-        db_path.display(),
-        if db_path.is_file() {
-            "present"
-        } else {
-            "missing"
-        }
-    );
-    #[cfg(target_os = "windows")]
-    {
-        let conf = layout.kernel_wg_conf();
-        println!(
-            "Kernel WireGuard config: {} ({})",
-            conf.display(),
-            if conf.is_file() { "present" } else { "missing" }
-        );
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 fn print_install_event(event: deps::InstallEvent, last_pct: &mut Option<u64>) {
     match event {
         deps::InstallEvent::Started { component } => {
@@ -710,11 +212,10 @@ fn print_install_event(event: deps::InstallEvent, last_pct: &mut Option<u64>) {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
+fn setup_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
     let source = match wg_arg {
         Some(path) => PathBuf::from(path),
-        None => crate::sidecar_wg_config()?,
+        None => sidecar_wg_config()?,
     };
     if !source.is_file() {
         return Err(format!(
@@ -738,7 +239,7 @@ fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> 
     })?;
     let db = platform::portable_throne_db_path(layout);
     println!();
-    println!("LLG Linux setup complete.");
+    println!("LLG {} setup complete.", env::consts::OS);
     println!("WireGuard config: {}", layout.wireguard_conf().display());
     println!("Address(es): {}", outcome.wg.address.join(", "));
     println!(
@@ -751,39 +252,30 @@ fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> 
     println!();
     println!("Next steps:");
     println!("  1. Run `llg` to open the LLG app, then click Start Throne, or run `llg run`.");
-    println!("  2. In Throne: tick Tun mode, pick a Server T0..T7 tab and Cx-Sy row, then click Start.");
+    println!("  2. Throne opens on the selected tier and auto-starts it; click Stop Throne to stop.");
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn run_client_linux(layout: &Layout) -> Result<(), String> {
+fn run_client(layout: &Layout) -> Result<(), String> {
     let manifest = manifest::Manifest::embedded()?;
-    ops::start_throne(layout, &manifest)
+    ops::start_throne(layout, &manifest)?;
+    println!("Throne started.");
+    Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn print_status_linux(layout: &Layout) -> Result<(), String> {
+fn print_status(layout: &Layout) -> Result<(), String> {
     println!("LLG {} ({})", VERSION, env::consts::OS);
     println!("Home: {}", layout.home.display());
     println!("Dependencies: {}", deps::deps_root(layout).display());
     match manifest::Manifest::embedded() {
         Ok(manifest) => {
-            for name in ["throne", "speederv2", "sing-box"] {
-                let target = manifest
-                    .components
-                    .get(name)
-                    .map(|component| component.version.as_str())
-                    .unwrap_or("missing");
+            for (name, component) in &manifest.components {
                 let installed = deps::installed_version(layout, name);
-                let ready = manifest
-                    .components
-                    .get(name)
-                    .map(|component| deps::is_ready(layout, name, component))
-                    .unwrap_or(false);
+                let ready = deps::is_ready(layout, name, component);
                 println!(
                     "  {name}: installed={} manifest={} ({})",
-                    installed.as_deref().unwrap_or("none"),
-                    target,
+                    installed.as_deref().unwrap_or(if ready { "detected" } else { "none" }),
+                    component.version,
                     if ready { "ready" } else { "needs setup" }
                 );
             }
@@ -821,6 +313,11 @@ fn print_status_linux(layout: &Layout) -> Result<(), String> {
     println!(
         "Throne running: {}",
         if platform::throne_running_for_layout(layout) { "yes" } else { "no" }
+    );
+    #[cfg(target_os = "windows")]
+    println!(
+        "Tunnel service llg-wg: {}",
+        if platform::tunnel_present_for_layout(layout) { "present" } else { "absent" }
     );
     for note in platform::prerequisite_guidance() {
         println!("Note: {note}");
@@ -931,7 +428,6 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
 
     assets::ensure_extracted(layout)?;
 
-    #[cfg(target_os = "linux")]
     let (speed_path, sing_path) = {
         let missing = || "missing speederv2/sing-box; run `llg setup` or open the LLG app".to_string();
         let manifest = manifest::Manifest::embedded()?;
@@ -939,17 +435,6 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
             .ok_or_else(missing)?;
         let sing = deps::component_primary_exe(layout, &manifest, "sing-box")
             .ok_or_else(missing)?;
-        (speed, sing)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let (speed_path, sing_path) = {
-        let (speed, sing) = layout.extra_core_binaries();
-        if !speed.is_file() || !sing.is_file() {
-            return Err(format!(
-                "missing speederv2/sing-box under {}",
-                layout.bin_dir.display()
-            ));
-        }
         (speed, sing)
     };
     let config_path = layout.dummy_socks_json();
@@ -1086,6 +571,7 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub(crate) mod win {
     use super::*;
+    use std::path::Path;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
@@ -1214,6 +700,7 @@ Write-Output $found
         Ok(ip)
     }
 
+    #[allow(dead_code)]
     pub struct TunnelInfo {
         pub adapter: String,
         pub address: String,
@@ -1337,54 +824,6 @@ try {
         Err(format!(
             "unexpected output from kernel WireGuard helper: {stdout}"
         ))
-    }
-
-    pub fn sqlite_exec(sqlite: &Path, db: &Path, sql: &str) -> Result<(), String> {
-        let mut cmd = Command::new(sqlite);
-        cmd.arg(db)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| format!("failed to start {}: {}", sqlite.display(), err))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(sql.as_bytes())
-                .map_err(|err| format!("failed to write SQL: {err}"))?;
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|err| format!("failed to run sqlite3: {err}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!(
-                "failed to apply configuration to Throne database: {err}"
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn sqlite_scalar(sqlite: &Path, db: &Path, query: &str) -> Result<String, String> {
-        let mut cmd = Command::new(sqlite);
-        cmd.arg("-batch")
-            .arg("-noheader")
-            .arg("-list")
-            .arg(db)
-            .arg(query);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console(&mut cmd);
-        let output = cmd
-            .output()
-            .map_err(|err| format!("failed to run sqlite3: {err}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!("failed to query Throne database: {err}"));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
     #[repr(C)]

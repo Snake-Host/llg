@@ -219,6 +219,7 @@ fn write_endpoint_json(
         .map_err(|err| format!("failed to install {}: {}", endpoint_path.display(), err))
 }
 
+#[allow(dead_code)]
 pub fn apply_wireguard(
     db_path: &Path,
     endpoint_path: &Path,
@@ -816,41 +817,44 @@ pub fn remove_routed_app(db_path: &Path, rule_order: i64) -> Result<(), String> 
 fn check_configured_db(db_path: &Path) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
-        return check_configured_windows_db(db_path);
+        check_configured_windows_db(db_path)
     }
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|err| err.to_string())?;
-    let raw: String = conn
-        .query_row(
-            "SELECT outbound_json FROM profiles WHERE id = 64",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| err.to_string())?;
-    let out: serde_json::Value = serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-    let has_key = out
-        .get("private_key")
-        .and_then(|v| v.as_str())
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
-    let has_peers = out
-        .get("peers")
-        .and_then(|v| v.as_array())
-        .map(|a| !a.is_empty())
-        .unwrap_or(false);
-    if !has_key || !has_peers {
-        return Ok(false);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|err| err.to_string())?;
+        let raw: String = conn
+            .query_row(
+                "SELECT outbound_json FROM profiles WHERE id = 64",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        let out: serde_json::Value = serde_json::from_str(&raw).map_err(|err| err.to_string())?;
+        let has_key = out
+            .get("private_key")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let has_peers = out
+            .get("peers")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if !has_key || !has_peers {
+            return Ok(false);
+        }
+        let paths_text: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'extra_core_paths'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        let paths: serde_json::Value =
+            serde_json::from_str(&paths_text).map_err(|err| err.to_string())?;
+        Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
     }
-    let paths_text: String = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'extra_core_paths'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| err.to_string())?;
-    let paths: serde_json::Value =
-        serde_json::from_str(&paths_text).map_err(|err| err.to_string())?;
-    Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
 }
 
 pub fn is_configured(db_path: &Path) -> bool {
