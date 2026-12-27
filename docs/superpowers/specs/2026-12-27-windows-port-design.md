@@ -17,8 +17,8 @@ This ports all of those upgrades to Windows 11 x86_64 so a Windows user gets the
 - GUI requires Administrator rights all the time (Option C): when launched without arguments on Windows, if not elevated LLG re-launches itself via UAC `runas` and exits; the existing `asInvoker` executable manifest is kept so Throne's dropped-token `llg.exe extra-core Cx Ty` invocation still works. Extra Core invocation never elevates.
 - In-place Throne DB updates on Windows preserving custom routing rules/settings, transactional with timestamped backups, using in-process `rusqlite` (no `sqlite3.exe`), with Windows-specific behavior: profile 64 becomes the `direct` `bind_interface: "llg-wg"` outbound, `llg-wg.conf` is rendered from the active WireGuard config + detected LAN IPv4, and bare process names get `.exe` normalization.
 - Portable Throne data under `%LOCALAPPDATA%\LLG\throne` launched with `-appdata <dir>`; automatic migration of the old `%LOCALAPPDATA%\LLG\client\windows\Throne\config\throne.db` and discovery of sidecar/old `wireguard.conf`.
-- Start Throne (elevated GUI) creates/refreshes the `llg-wg` kernel WireGuard tunnel service via WireGuard for Windows, then launches portable Throne; selected tier auto-starts through the existing `remember_enable`/`remember_id` settings (Tun mode enabled).
-- Stop Throne terminates the Throne/ThroneCore processes belonging to LLG's data directory and stops/removes the `llg-wg` tunnel service; never touches other Throne instances.
+- Start Throne (elevated GUI) creates/refreshes the `llg-wg` kernel WireGuard tunnel service via WireGuard for Windows (configured with Manual startup so it does not auto-start on reboot), then launches portable Throne; selected tier auto-starts through the existing `remember_enable`/`remember_id` settings (Tun mode enabled).
+- Stop Throne terminates the Throne/ThroneCore processes belonging to LLG's data directory and stops/removes the `llg-wg` tunnel service; never touches other Throne instances. **Stop is enabled whenever Throne is running OR the `llg-wg` tunnel service still exists** (e.g. after a Throne crash/reboot), so an orphaned tunnel can always be removed from the GUI.
 - Windows docs, third-party notices, runtime manifests, and release CI updated; Linux behavior and tests stay intact.
 - Manual verification performed on the Windows 11 VM reachable through RustDesk.
 
@@ -39,7 +39,8 @@ This ports all of those upgrades to Windows 11 x86_64 so a Windows user gets the
 
 ## Constraints
 
-- Windows x86_64, Rust 2021. Existing Windows executable manifest stays `asInvoker`; GUI no-arg path self-elevates. Extra Core (`llg.exe extra-core Cx Ty` or tier args) runs without elevation.
+- Windows x86_64, Rust 2021. Existing Windows executable manifest stays `asInvoker`; GUI no-arg path self-elevates. Extra Core (`llg.exe extra-core Cx Ty` or tier args) runs without elevation. **Requirement: the logged-in user is an administrator** who accepts a UAC consent prompt; entering separate admin credentials for another account is unsupported (elevated process would use that account's profile/paths). This is the normal single-user Windows 11 PC setup.
+- Trust boundary: a trusted single-user personal PC. LLG data lives in the user's `%LOCALAPPDATA%\LLG` with inherited profile ACLs; no extra administrator-only ACL hardening of `%LOCALAPPDATA%` staging/dependency directories is in scope (documented for users who share a PC with untrusted accounts).
 - Shared crates/modules compile for Linux and Windows: `manifest`, `deps`, `throne_db`, `ops`, `gui` become cross-platform; platform specifics live in a platform module (`linux`/`windows`). Linux behavior must not regress.
 - Separate per-platform embedded manifests with the same schema: `client/runtime-manifest.json` (Linux) and `client/runtime-manifest-windows.json` (Windows), each with `REMOTE_MANIFEST_URL` per platform; release CI uploads both to the `runtime` release.
 - Windows manifest components (initial pins): Throne 1.4.7 `Throne-1.4.7-windows64.zip` (`sha256 0d5934d6…207d9d6`, paths `Throne.exe`, `ThroneCore.exe`; zip has a single `Throne/` root containing `libcronet.dll` and `rule-sets/`), `speederv2.exe.tar.gz` 20261202.0 (`sha256 172b9cdf…b30442`, path `speederv2.exe`), sing-box 1.14.11 `sing-box-1.14.11-windows-amd64.zip` (`sha256 8cccfc8e…7c27405`, path `sing-box.exe`; archive also has `libcronet.dll`), and a WireGuard component for the official amd64 MSI (`https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi`; exact hash pinned by builder). Manifest schema gains an installer/`msi` archive kind (paths may be empty for installers).
@@ -96,7 +97,7 @@ This ports all of those upgrades to Windows 11 x86_64 so a Windows user gets the
 
 - Shared `throne_db` schema/validation/backups/app CRUD/tier get-set/read-only WAL copy logic; Windows-specific apply path:
   - Render `llg-wg.conf` from active WireGuard config + LAN IPv4; write if changed (`layout.kernel_wg_conf`).
-  - Transactionally verify DB, backup, update profile 64 to `direct` JSON `{"type":"direct","tag":"llg-wg","bind_interface":"llg-wg"}`, update all Extra Core `extra_core_path` to `layout.self_exe`, normalize bare `process_name_json` entries to `.exe` (same semantics as old `rule_normalize_sql`, preserving custom rules/settings), upsert settings `current_group`/`remember_id` (preserve existing valid tier, else `2`/`15`), `remember_enable='true'`, `tun_mode_enabled='true'`, `remote_dns`, `extra_core_paths=[self_exe]`; commit then atomically write `endpoint.json`.
+  - Transactionally verify DB, backup, update profile 64 to `direct` JSON `{"type":"direct","tag":"llg-wg","bind_interface":"llg-wg"}`, update all Extra Core `extra_core_path` to `layout.self_exe`, **rewrite legacy/standard Extra Core `extra_core_args` for profiles named `Cx-Sy` to canonical `"Cx Ty"`** (repairing old PowerShell wrapper args like `-NoProfile -ExecutionPolicy Bypass ... throne-udpspeeder.ps1 Cx Ty`; non-standard/custom profiles and custom args are left untouched), normalize bare `process_name_json` entries to `.exe` (same semantics as old `rule_normalize_sql`, preserving custom rules/settings), upsert settings `current_group`/`remember_id` (preserve existing valid tier, else `2`/`15`), `remember_enable='true'`, `tun_mode_enabled='true'`, `remote_dns`, `extra_core_paths=[self_exe]`; commit then atomically write `endpoint.json`.
   - `reset_to_defaults` creates template DB (backups/migrates as shared), re-applies saved config; migration from old Windows Throne DB when new portable DB missing and Throne not running; sidecar `wireguard.conf` discovery in GUI.
   - Shared app routing/tier functions operate identically on Windows DB (outbound 64/profile 5/Server Tn/Cx Ty mapping verified against Throne 1.4.7 Windows DB/template).
 
@@ -123,6 +124,7 @@ This ports all of those upgrades to Windows 11 x86_64 so a Windows user gets the
 - Exact WireGuard MSI version/hash and silent-install verification (msiexec exit codes, detection path) on the Windows VM.
 - Exact Win32/PowerShell implementation details for running-process enumeration/path lookup, scoped Throne command-line detection/termination, and tunnel service stop/cleanup; whether to add `windows-sys`/`winapi` or raw FFI.
 - Exact location of `llg-wg.conf` (keep old `client\windows\llg-wg.conf` path or move) and cleanup behavior for leftover old files.
+- Exact PowerShell/Win32 calls for setting the `llg-wg` service StartupType to Manual and detecting/removing an orphaned service.
 - Exact GUI wording for Windows admin/dependency hints and app/system path filters.
 - Refactor boundary details for shared modules and platform traits/helpers; how much old Windows `win` module survives.
 - Tests feasible on Linux vs Windows-only; exact new CI job YAML.
@@ -135,3 +137,7 @@ This ports all of those upgrades to Windows 11 x86_64 so a Windows user gets the
 - Portable Throne at `%LOCALAPPDATA%\LLG\throne` with `-appdata`, old DB copied/migrated non-destructively; old `client\windows` files left on disk.
 - Stop Throne closes scoped Throne/ThroneCore and uninstalls/stops the `llg-wg` tunnel service.
 - Windows `.exe` normalization kept in apply; Linux behavior/tests unchanged; `client/windows` removed from repo.
+- Assume the logged-in Windows user is an administrator (no separate-admin-credentials flow); trusted single-user PC trust boundary with inherited `%LOCALAPPDATA%` ACLs.
+- Stop Throne is available whenever Throne is running or the `llg-wg` service exists; Start Throne configures the tunnel service with Manual startup so it doesn't resurrect after reboot; Stop removes it.
+- Legacy PowerShell wrapper `extra_core_args` in standard `Cx-Sy` Extra Core profiles are rewritten to canonical `"Cx Ty"` during apply/migration; non-standard/custom profiles are preserved.
+- `llg-wg.conf` and tunnel service logic will be adapted from the existing `win::ensure_tunnel` helper; exact reuse is a builder detail.
