@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn require_display(display: Option<&str>, wayland: Option<&str>) -> Result<(), String> {
     let has_display = display.map(|value| !value.trim().is_empty()).unwrap_or(false);
@@ -172,6 +172,7 @@ struct LlgApp {
     error: Option<String>,
     progress: Option<String>,
     pending_reset_confirmation: bool,
+    last_throne_check: Option<Instant>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
 }
 
@@ -221,6 +222,7 @@ impl LlgApp {
             error: None,
             progress: None,
             pending_reset_confirmation: false,
+            last_throne_check: None,
             worker_rx: None,
         };
         app.refresh();
@@ -256,6 +258,21 @@ impl LlgApp {
 
     fn can_edit_routing(&self) -> bool {
         !self.busy && !self.throne_running && self.db_configured
+    }
+
+    fn sync_throne_state(&mut self) {
+        let now = Instant::now();
+        if !should_poll_throne(self.last_throne_check, now) {
+            return;
+        }
+        self.last_throne_check = Some(now);
+        let running = linux::throne_running_for_layout(&self.layout);
+        if running != self.throne_running {
+            self.throne_running = running;
+            if !running {
+                self.refresh();
+            }
+        }
     }
 
     fn candidate_already_routed(&self, kind: AppMatchKind, value: &str) -> bool {
@@ -467,9 +484,36 @@ fn build_add_candidate(
     }
 }
 
+const THRONE_POLL_INTERVAL: Duration = Duration::from_millis(750);
+
+fn should_poll_throne(last: Option<Instant>, now: Instant) -> bool {
+    last.map(|checked| now.duration_since(checked) >= THRONE_POLL_INTERVAL)
+        .unwrap_or(true)
+}
+
+fn remap_process_selection(
+    processes: &[linux::RunningProcess],
+    previous: Option<&linux::RunningProcess>,
+) -> Option<usize> {
+    previous.and_then(|target| processes.iter().position(|process| process == target))
+}
+
+fn db_state_hint(db_configured: bool, has_config: bool) -> Option<&'static str> {
+    if db_configured {
+        None
+    } else if has_config {
+        Some("Throne database needs Reset to defaults.")
+    } else {
+        Some("Import a WireGuard config first.")
+    }
+}
+
 impl eframe::App for LlgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if !self.busy {
+            self.sync_throne_state();
+        }
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("LossLessGaming");
@@ -623,8 +667,8 @@ impl eframe::App for LlgApp {
                         self.tier_selection.server,
                         tier_fec_label(self.tier_selection.server),
                     ));
-                    if !self.db_configured {
-                        ui.label("Import a WireGuard config first.");
+                    if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
+                        ui.label(hint);
                     } else if self.throne_running {
                         ui.label("Close Throne to change tiers and applications.");
                     }
@@ -669,8 +713,8 @@ impl eframe::App for LlgApp {
                         self.match_kind = AppMatchKind::ProgramName;
                         self.process_list = linux::running_processes();
                     }
-                    if !self.db_configured {
-                        ui.label("Import a WireGuard config first.");
+                    if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
+                        ui.label(hint);
                     } else if self.throne_running {
                         ui.label("Close Throne to change tiers and applications.");
                     }
@@ -869,7 +913,11 @@ impl LlgApp {
         self.browsed_path = browsed_path;
         self.match_kind = match_kind;
         if refresh_clicked {
+            let previous = self
+                .selected_process
+                .and_then(|index| self.process_list.get(index).cloned());
             self.process_list = linux::running_processes();
+            self.selected_process = remap_process_selection(&self.process_list, previous.as_ref());
         }
         if browse_clicked {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
@@ -1191,6 +1239,58 @@ mod tests {
         assert!(app.candidate_already_routed(kind, "/opt/My Games, Inc/game"));
         assert!(!app.candidate_already_routed(kind, "/opt/My Games"));
         assert!(!app.candidate_already_routed(kind, "/opt/Inc/game"));
+    }
+
+    #[test]
+    fn should_poll_throne_throttles_checks() {
+        let now = std::time::Instant::now();
+        assert!(should_poll_throne(None, now));
+        assert!(!should_poll_throne(
+            Some(now),
+            now + Duration::from_millis(300)
+        ));
+        assert!(should_poll_throne(
+            Some(now),
+            now + Duration::from_millis(800)
+        ));
+    }
+
+    #[test]
+    fn remap_process_selection_matches_identity() {
+        let proc_a = linux::RunningProcess {
+            name: "a".to_string(),
+            path: "/usr/bin/a".to_string(),
+        };
+        let proc_b = linux::RunningProcess {
+            name: "b".to_string(),
+            path: "/usr/bin/b".to_string(),
+        };
+        let proc_c = linux::RunningProcess {
+            name: "c".to_string(),
+            path: "/usr/bin/c".to_string(),
+        };
+        let new_list = vec![proc_c.clone(), proc_b.clone(), proc_a];
+        assert_eq!(remap_process_selection(&new_list, Some(&proc_b)), Some(1));
+        let gone = linux::RunningProcess {
+            name: "gone".to_string(),
+            path: "/usr/bin/gone".to_string(),
+        };
+        assert_eq!(remap_process_selection(&new_list, Some(&gone)), None);
+        assert_eq!(remap_process_selection(&new_list, None), None);
+    }
+
+    #[test]
+    fn db_state_hint_matches_config_and_db() {
+        assert_eq!(
+            db_state_hint(false, false),
+            Some("Import a WireGuard config first.")
+        );
+        assert_eq!(
+            db_state_hint(false, true),
+            Some("Throne database needs Reset to defaults.")
+        );
+        assert_eq!(db_state_hint(true, false), None);
+        assert_eq!(db_state_hint(true, true), None);
     }
 
 }

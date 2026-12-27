@@ -209,7 +209,16 @@ pub fn apply_wireguard(
     wg: &WgConfig,
     vps_addr: &str,
 ) -> Result<(), String> {
-    let mut conn = open_valid_db(db_path)?;
+    let conn = open_valid_db(db_path)?;
+    let existing_tier = read_tier_selection(&conn)?;
+    let (selected_group, selected_profile) = match existing_tier {
+        Some(selection) => match lookup_tier_ids(&conn, selection)? {
+            Some((group_id, profile_id)) => (group_id.to_string(), profile_id.to_string()),
+            None => ("2".to_string(), "15".to_string()),
+        },
+        None => ("2".to_string(), "15".to_string()),
+    };
+    let mut conn = conn;
     backup_db(db_path)?;
 
     let addresses_json = serde_json::to_string(&wg.address)
@@ -249,8 +258,8 @@ pub fn apply_wireguard(
     )
     .map_err(|err| format!("failed to update Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
     for (key, value) in [
-        ("current_group", "2".to_string()),
-        ("remember_id", "15".to_string()),
+        ("current_group", selected_group),
+        ("remember_id", selected_profile),
         ("remember_enable", "true".to_string()),
         ("tun_mode_enabled", "true".to_string()),
         ("remote_dns", remote_dns),
@@ -629,7 +638,11 @@ pub fn is_configured(db_path: &Path) -> bool {
     if !db_path.is_file() {
         return false;
     }
-    with_db_copy(db_path, |temp_db| check_configured_db(temp_db)).unwrap_or(false)
+    with_db_copy(db_path, |temp_db| {
+        let _conn = open_read_valid_db(temp_db)?;
+        check_configured_db(temp_db)
+    })
+    .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,69 +680,108 @@ fn parse_extra_core_tier(args: &str) -> Option<(u8, u8)> {
     }
 }
 
+fn read_tier_selection(conn: &Connection) -> Result<Option<TierSelection>, String> {
+    let group_text: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'current_group'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read current_group: {err}"))?;
+    let remember_text: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'remember_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read remember_id: {err}"))?;
+    let (Some(group_text), Some(remember_text)) = (group_text, remember_text) else {
+        return Ok(None);
+    };
+    let (Ok(group_id), Ok(profile_id)) = (
+        group_text.parse::<i64>(),
+        remember_text.parse::<i64>(),
+    ) else {
+        return Ok(None);
+    };
+    let group_name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM groups WHERE id = ?1",
+            params![group_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read server tier group: {err}"))?;
+    let Some(server) = group_name.as_deref().and_then(parse_server_tier) else {
+        return Ok(None);
+    };
+    let outbound: Option<String> = conn
+        .query_row(
+            "SELECT outbound_json FROM profiles WHERE id = ?1 AND gid = ?2 AND type = 'extracore'",
+            params![profile_id, group_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read tier profile: {err}"))?;
+    let Some(outbound) = outbound else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&outbound) else {
+        return Ok(None);
+    };
+    let Some(args) = value.get("extra_core_args").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    let Some((client, server_from_profile)) = parse_extra_core_tier(args) else {
+        return Ok(None);
+    };
+    if server_from_profile != server {
+        return Ok(None);
+    }
+    Ok(Some(TierSelection { client, server }))
+}
+
+fn lookup_tier_ids(
+    conn: &Connection,
+    selection: TierSelection,
+) -> Result<Option<(i64, i64)>, String> {
+    if selection.client > 7 || selection.server > 7 {
+        return Ok(None);
+    }
+    let group_name = format!("Server T{}", selection.server);
+    let group_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM groups WHERE name = ?1",
+            params![group_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| {
+            format!("failed to read server tier group: {err}. Use Reset to defaults if this database is old or damaged.")
+        })?;
+    let Some(group_id) = group_id else {
+        return Ok(None);
+    };
+    let args = format!("C{} T{}", selection.client, selection.server);
+    let profile_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM profiles WHERE gid = ?1 AND type = 'extracore' AND json_extract(outbound_json, '$.extra_core_args') = ?2",
+            params![group_id, args],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| {
+            format!("failed to read tier profile: {err}. Use Reset to defaults if this database is old or damaged.")
+        })?;
+    Ok(profile_id.map(|profile_id| (group_id, profile_id)))
+}
+
 pub fn get_tier_selection(db_path: &Path) -> Result<Option<TierSelection>, String> {
     with_db_copy(db_path, |temp_db| {
         let conn = open_read_valid_db(temp_db)?;
-        let group_text: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'current_group'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|err| format!("failed to read current_group: {err}"))?;
-        let remember_text: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'remember_id'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|err| format!("failed to read remember_id: {err}"))?;
-        let (Some(group_text), Some(remember_text)) = (group_text, remember_text) else {
-            return Ok(None);
-        };
-        let (Ok(group_id), Ok(profile_id)) = (
-            group_text.parse::<i64>(),
-            remember_text.parse::<i64>(),
-        ) else {
-            return Ok(None);
-        };
-        let group_name: Option<String> = conn
-            .query_row(
-                "SELECT name FROM groups WHERE id = ?1",
-                params![group_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|err| format!("failed to read server tier group: {err}"))?;
-        let Some(server) = group_name.as_deref().and_then(parse_server_tier) else {
-            return Ok(None);
-        };
-        let outbound: Option<String> = conn
-            .query_row(
-                "SELECT outbound_json FROM profiles WHERE id = ?1",
-                params![profile_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|err| format!("failed to read tier profile: {err}"))?;
-        let Some(outbound) = outbound else {
-            return Ok(None);
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&outbound) else {
-            return Ok(None);
-        };
-        let Some(args) = value.get("extra_core_args").and_then(|v| v.as_str()) else {
-            return Ok(None);
-        };
-        let Some((client, server_from_profile)) = parse_extra_core_tier(args) else {
-            return Ok(None);
-        };
-        if server_from_profile != server {
-            return Ok(None);
-        }
-        Ok(Some(TierSelection { client, server }))
+        read_tier_selection(&conn)
     })
 }
 
@@ -738,33 +790,12 @@ pub fn set_tier_selection(db_path: &Path, selection: TierSelection) -> Result<()
         return Err("Tier values must be between 0 and 7".to_string());
     }
     let mut conn = open_valid_db(db_path)?;
-    let group_name = format!("Server T{}", selection.server);
-    let group_id: i64 = conn
-        .query_row(
-            "SELECT id FROM groups WHERE name = ?1",
-            params![group_name],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|err| format!("failed to read server tier group: {err}"))?
-        .ok_or_else(|| {
-            format!("Throne database is missing the {group_name} group; use Reset to defaults.")
-        })?;
-    let args = format!("C{} T{}", selection.client, selection.server);
-    let profile_id: i64 = conn
-        .query_row(
-            "SELECT id FROM profiles WHERE gid = ?1 AND type = 'extracore' AND json_extract(outbound_json, '$.extra_core_args') = ?2",
-            params![group_id, args],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|err| format!("failed to read tier profile: {err}"))?
-        .ok_or_else(|| {
-            format!(
-                "Throne database is missing the C{}-S{} profile; use Reset to defaults.",
-                selection.client, selection.server
-            )
-        })?;
+    let Some((group_id, profile_id)) = lookup_tier_ids(&conn, selection)? else {
+        return Err(format!(
+            "Throne database is missing the Server T{} group or C{}-S{} profile; use Reset to defaults.",
+            selection.server, selection.client, selection.server
+        ));
+    };
     backup_db(db_path)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1511,6 +1542,85 @@ mod tests {
         let err = set_tier_selection(&corrupt, TierSelection { client: 1, server: 2 }).unwrap_err();
         assert!(err.contains("Reset to defaults"), "set error was: {err}");
         assert_eq!(fs::read(&corrupt).unwrap(), before);
+    }
+
+    #[test]
+    fn apply_wireguard_preserves_valid_tier_and_resets_invalid() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let endpoint = tmp.path().join("config/endpoint.json");
+        set_tier_selection(&db, TierSelection { client: 3, server: 5 }).unwrap();
+        let expected_group: i64 = {
+            let conn = Connection::open(&db).unwrap();
+            conn.query_row("SELECT id FROM groups WHERE name = 'Server T5'", [], |r| r.get(0)).unwrap()
+        };
+        let expected_profile: i64 = {
+            let conn = Connection::open(&db).unwrap();
+            conn.query_row(
+                "SELECT id FROM profiles WHERE gid = ?1 AND json_extract(outbound_json, '$.extra_core_args') = 'C3 T5'",
+                [expected_group],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        apply_wireguard(
+            &db,
+            &endpoint,
+            Path::new("/opt/llg/llg"),
+            &fixture_wg("private", "", 51820),
+            "203.0.113.9",
+        )
+        .unwrap();
+        assert_eq!(setting(&db, "current_group"), expected_group.to_string());
+        assert_eq!(setting(&db, "remember_id"), expected_profile.to_string());
+        assert_eq!(setting(&db, "remember_enable"), "true");
+        assert_eq!(
+            get_tier_selection(&db).unwrap(),
+            Some(TierSelection { client: 3, server: 5 })
+        );
+
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("UPDATE settings SET value = '99' WHERE key = 'current_group'", [])
+                .unwrap();
+            conn.execute("UPDATE settings SET value = '999' WHERE key = 'remember_id'", [])
+                .unwrap();
+        }
+        apply_wireguard(
+            &db,
+            &endpoint,
+            Path::new("/opt/llg/llg"),
+            &fixture_wg("private", "", 51820),
+            "203.0.113.9",
+        )
+        .unwrap();
+        assert_eq!(setting(&db, "current_group"), "2");
+        assert_eq!(setting(&db, "remember_id"), "15");
+    }
+
+    #[test]
+    fn is_configured_rejects_foreign_route_schema() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let endpoint = tmp.path().join("config/endpoint.json");
+        apply_wireguard(
+            &db,
+            &endpoint,
+            Path::new("/opt/llg/llg"),
+            &fixture_wg("private", "", 51820),
+            "203.0.113.9",
+        )
+        .unwrap();
+        assert!(is_configured(&db));
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM route_profiles WHERE id = 5", []).unwrap();
+        }
+        assert!(!is_configured(&db));
+
+        let corrupt = tmp.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a database").unwrap();
+        assert!(!is_configured(&corrupt));
     }
 
 }
