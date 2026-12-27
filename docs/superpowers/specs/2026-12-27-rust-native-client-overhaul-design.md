@@ -18,6 +18,11 @@ and diagnostic logging. The server stack and repository build scripts are out of
 
 - Remove Throne, ThroneCore, Cronet, the Throne SQLite database, and all PowerShell/CIM
   usage from the client runtime.
+- Remove all legacy client-side non-Rust code/assets and dead compatibility paths:
+  embedded or checked-in PowerShell/scripts, Throne templates/databases/dummy configs,
+  legacy migration branches, old `extra-core`/Throne-only code, and unused config/data
+  files. The client runtime and its source tree contain only Rust plus declarative
+  JSON/manifest/config data.
 - Keep only the required external runtime components: `speederv2`, `sing-box`, and
   WireGuard for Windows (Linux uses the WireGuard implementation built into `sing-box`).
 - Replace every Windows runtime shell/PowerShell operation with native Rust/Win32 APIs or
@@ -46,7 +51,8 @@ and diagnostic logging. The server stack and repository build scripts are out of
 ## Constraints
 
 - Client source and runtime tooling are Rust only; no PowerShell, CIM, WMI cmdlets, shell
-  scripts, Python, or other source languages in the client runtime.
+  scripts, Python, or other source languages in the client runtime. Delete legacy
+  non-Rust files rather than leaving them unused in the tree.
 - Windows GUI continues to be elevated via UAC (manifest stays `asInvoker` for CLI
   flexibility). Linux TUN use keeps the existing CAP_NET_ADMIN/TUN permission guidance.
 - WireGuard config files and private/pre-shared keys must never be logged.
@@ -257,6 +263,9 @@ Use Rust structured logging (`tracing` + rolling JSON lines file layer) with:
 - Old Throne DB/files may remain on disk untouched but are ignored; `wireguard.conf` and
   sidecar discovery remain compatible. A fresh `llg-settings.json` is seeded with CS2,
   Firefox, and C0/T1 defaults.
+- Delete legacy client-side non-Rust files and dead code: Throne template DB, dummy
+  socks config, legacy migration/Throne DB paths, old PowerShell helpers/scripts, and any
+  other obsolete client scripts or data files. Do not keep dormant compatibility code.
 - Update docs, third-party notices, manifests, and tests accordingly. No GitHub Actions
   workflow is reintroduced.
 
