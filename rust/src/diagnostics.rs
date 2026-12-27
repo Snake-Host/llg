@@ -1,0 +1,253 @@
+use crate::assets::Layout;
+use crate::deps;
+use crate::logging;
+use crate::manifest::Manifest;
+use crate::settings::{AppMatch, Settings, Tier};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use zip::write::SimpleFileOptions;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AppSummary {
+    pub name: String,
+    pub match_kind: AppMatch,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DiagnosticsSummary {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub deps: BTreeMap<String, String>,
+    pub tier: Tier,
+    pub apps: Vec<AppSummary>,
+    pub config_present: bool,
+}
+
+pub fn default_export_path(layout: &Layout) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = layout.home.join(format!("llg-diagnostics-{stamp}.zip"));
+    if !base.exists() {
+        return base;
+    }
+    for index in 1..1000 {
+        let candidate = layout
+            .home
+            .join(format!("llg-diagnostics-{stamp}-{index}.zip"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    layout
+        .home
+        .join(format!("llg-diagnostics-{stamp}-{}.zip", std::process::id()))
+}
+
+pub fn export_diagnostics(
+    layout: &Layout,
+    manifest: &Manifest,
+    settings: &Settings,
+    destination: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let destination = match destination {
+        Some(path) => path.to_path_buf(),
+        None => default_export_path(layout),
+    };
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
+    }
+    let mut deps_summary = BTreeMap::new();
+    for (name, component) in &manifest.components {
+        let installed = deps::installed_version(layout, name).unwrap_or_else(|| "none".to_string());
+        deps_summary.insert(
+            name.clone(),
+            format!("installed={installed} target={}", component.version),
+        );
+    }
+    let apps = settings
+        .apps
+        .iter()
+        .map(|app| AppSummary {
+            name: app.name.clone(),
+            match_kind: app.match_kind,
+            value: logging::redact_text(&app.value, &[], layout),
+        })
+        .collect();
+    let summary = DiagnosticsSummary {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        deps: deps_summary,
+        tier: settings.tier,
+        apps,
+        config_present: layout.wireguard_conf().is_file(),
+    };
+    let summary_text = serde_json::to_string_pretty(&summary)
+        .map_err(|err| format!("failed to serialize diagnostics metadata: {err}"))?;
+
+    let file = File::create(&destination)
+        .map_err(|err| format!("failed to create {}: {}", destination.display(), err))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("diagnostics.json", options)
+        .map_err(|err| format!("failed to write diagnostics.json: {err}"))?;
+    zip.write_all(summary_text.as_bytes())
+        .map_err(|err| format!("failed to write diagnostics.json: {err}"))?;
+
+    let log_root = logging::log_dir(layout);
+    if log_root.is_dir() {
+        let mut log_names: Vec<String> = fs::read_dir(&log_root)
+            .map_err(|err| format!("failed to read {}: {}", log_root.display(), err))?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".log") {
+                    Some(name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        log_names.sort();
+        for name in log_names {
+            let path = log_root.join(&name);
+            let mut text = String::new();
+            File::open(&path)
+                .and_then(|mut file| file.read_to_string(&mut text))
+                .map_err(|err| format!("failed to read log {}: {}", path.display(), err))?;
+            let redacted = logging::redact_text(&text, &[], layout);
+            zip.start_file(format!("logs/{name}"), options)
+                .map_err(|err| format!("failed to add log {name}: {err}"))?;
+            zip.write_all(redacted.as_bytes())
+                .map_err(|err| format!("failed to write log {name}: {err}"))?;
+        }
+    }
+
+    let runtime_path = layout.config_dir.join("llg-runtime.json");
+    if runtime_path.is_file() {
+        let text = fs::read_to_string(&runtime_path)
+            .map_err(|err| format!("failed to read {}: {}", runtime_path.display(), err))?;
+        let redacted = logging::redact_text(&text, &[], layout);
+        zip.start_file("runtime.json", options)
+            .map_err(|err| format!("failed to add runtime.json: {err}"))?;
+        zip.write_all(redacted.as_bytes())
+            .map_err(|err| format!("failed to write runtime.json: {err}"))?;
+    }
+
+    zip.finish()
+        .map_err(|err| format!("failed to finalize {}: {}", destination.display(), err))?;
+    Ok(destination)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::Manifest;
+    use crate::settings::{default_settings, AppMatch, RoutedApp};
+    use std::fs;
+    use std::io::Read;
+
+    #[test]
+    fn export_contains_metadata_and_redacted_logs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let log_dir = crate::logging::log_dir(&layout);
+        fs::create_dir_all(&log_dir).unwrap();
+        let home = layout.home.to_string_lossy().to_string();
+        fs::write(
+            log_dir.join("llg.log"),
+            format!(
+                "PrivateKey=secretkey path={home}/Game/foo.exe vps=203.0.113.10\n"
+            ),
+        )
+        .unwrap();
+        crate::logging::register_redaction_secrets(&["secretkey".to_string()]);
+        fs::create_dir_all(&layout.config_dir).unwrap();
+        fs::write(
+            layout.config_dir.join("llg-runtime.json"),
+            format!("{{\"note\":\"{home}\",\"vps\":\"203.0.113.10\"}}\n"),
+        )
+        .unwrap();
+        let mut settings = default_settings();
+        settings.apps.push(RoutedApp {
+            name: "Custom".to_string(),
+            match_kind: AppMatch::ExactPath,
+            value: format!("{home}/Game/custom.exe"),
+        });
+        let manifest = Manifest::embedded().unwrap();
+        let path = export_diagnostics(&layout, &manifest, &settings, None).unwrap();
+        assert!(path.is_file());
+        let file = fs::File::open(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut diagnostics_text = String::new();
+        archive
+            .by_name("diagnostics.json")
+            .unwrap()
+            .read_to_string(&mut diagnostics_text)
+            .unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&diagnostics_text).unwrap();
+        assert!(summary["version"].as_str().unwrap().contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(summary["os"], std::env::consts::OS);
+        assert_eq!(summary["arch"], std::env::consts::ARCH);
+        assert!(summary["deps"].get("sing-box").is_some());
+        assert_eq!(summary["tier"]["client"], 0);
+        assert_eq!(summary["tier"]["server"], 1);
+        assert_eq!(summary["apps"].as_array().unwrap().len(), 3);
+        assert_eq!(summary["config_present"], false);
+
+        let mut log_text = String::new();
+        archive
+            .by_name("logs/llg.log")
+            .unwrap()
+            .read_to_string(&mut log_text)
+            .unwrap();
+        let mut runtime_text = String::new();
+        archive
+            .by_name("runtime.json")
+            .unwrap()
+            .read_to_string(&mut runtime_text)
+            .unwrap();
+        for text in [&diagnostics_text, &log_text, &runtime_text] {
+            assert!(!text.contains("secretkey"), "{text}");
+            assert!(!text.contains(&home), "{text}");
+            assert!(!text.contains("203.0.113.10"), "{text}");
+        }
+        assert!(log_text.contains("[REDACTED]"), "{log_text}");
+        assert!(log_text.contains("<IP>"), "{log_text}");
+    }
+
+    #[test]
+    fn default_export_path_is_unique_and_under_home() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let first = default_export_path(&layout);
+        assert_eq!(first.parent(), Some(layout.home.as_path()));
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, b"existing").unwrap();
+        let second = default_export_path(&layout);
+        assert_ne!(first, second);
+        assert!(second.is_file() == false);
+    }
+
+    #[test]
+    fn export_to_explicit_destination() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let destination = tmp.path().join("nested/diagnostics.zip");
+        let manifest = Manifest::embedded().unwrap();
+        let path = export_diagnostics(
+            &layout,
+            &manifest,
+            &default_settings(),
+            Some(&destination),
+        )
+        .unwrap();
+        assert_eq!(path, destination);
+        assert!(destination.is_file());
+    }
+}
