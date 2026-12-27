@@ -27,6 +27,9 @@ LLG launches Throne as your normal user and never runs `sudo` for you. TUN mode 
 **"Throne is running. Close it completely, then try again."**
 Importing, resetting, changing tiers, or adding/removing applications requires Throne to be closed. Quit Throne completely (including any tray/background process), then try again.
 
+**Stop Throne does not close Throne / says not running**
+**Stop Throne** only targets Throne processes using LLG's portable data directory (`$LLG_HOME/throne` or `$THRONE_DATA_DIR`). If it says not running, Throne was not started by LLG or already exited. If it fails to close Throne, close Throne manually and try again; LLG tries `SIGTERM` first and escalates after a few seconds.
+
 **Start Throne opens but does not connect (auto-start fails)**
 LLG launches Throne on the selected tier and asks Throne to auto-start it. If it does not connect: make sure the selected Client/Server tier is valid, your `wireguard.conf` is a working config, and your user has TUN/WireGuard permissions (see the permission note above). In Throne, check that **Tun mode** is enabled and read the log at the bottom; click **Start** manually there if needed to see the error. Close Throne, choose the tier again to refresh settings, and retry.
 

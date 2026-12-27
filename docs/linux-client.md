@@ -13,7 +13,7 @@ LLG on Linux is a small graphical app that manages everything for you: it downlo
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config.
 4. Optionally choose your **Client (upload)** and **Server (download)** tiers in **Routing tier** and manage routed apps in **Applications** (see below).
-5. Click **Start Throne**. Throne opens on the selected `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Click **Stop** in Throne or close it to stop LLG.
+5. Click **Start Throne**. Throne opens on the selected `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Click **Stop Throne** in the LLG window to close Throne and stop LLG.
 
 ## Where files live
 
@@ -38,6 +38,10 @@ Under **Routing tier**, two dropdowns pick the profile:
 The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier immediately updates Throne's `current_group`, `remember_id`, and `remember_enable` settings; **Start Throne** then opens Throne on that profile and auto-starts it. Changing the tier needs Throne closed and creates a timestamped database backup first.
 
 `apply_wireguard` also enables `remember_enable`, so after importing a config the default (`C0-S1`) or previously saved tier auto-starts when you click **Start Throne**.
+
+## Stopping Throne
+
+While Throne is running for LLG's data directory, **Start Throne** is disabled and **Stop Throne** is enabled. Stop closes Throne and its `ThroneCore` child (falling back to a forced kill if they do not exit within a few seconds); it never touches Throne windows using another data directory and never elevates. Stopping voids the "Close Throne to change tiers and applications." block so the tier and application controls become editable again.
 
 ## Applications
 
@@ -84,4 +88,4 @@ Only the GUI and `llg setup` download dependencies. `run` and `extra-core` never
 
 ## Stopping and uninstalling
 
-Stop the connection with **Stop** in Throne. To remove LLG, delete the LLG folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any `wireguard.conf` copy kept next to the binary (it contains your private key). If you set `THRONE_DATA_DIR`, also remove the Throne data directory there, including its `throne.db.backup-*` files.
+Click **Stop Throne** in the LLG window to close Throne and stop the connection (it sends Throne a termination signal and waits for Throne and its core to exit). You can also use **Stop** or close Throne directly. To remove LLG, delete the LLG folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any `wireguard.conf` copy kept next to the binary (it contains your private key). If you set `THRONE_DATA_DIR`, also remove the Throne data directory there, including its `throne.db.backup-*` files.

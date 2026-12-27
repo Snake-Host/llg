@@ -33,6 +33,7 @@ pub enum Action {
     InstallMissing,
     UpdateDependencies,
     StartThrone,
+    StopThrone,
     ImportConfig(PathBuf),
     ResetToDefaults,
     AddApp {
@@ -58,6 +59,7 @@ pub enum ActionOutcome {
     DepsInstalled,
     DepsUpdated(Vec<String>),
     ThroneStarted,
+    ThroneStopped,
     ConfigImported,
     ResetDone,
     AppAdded,
@@ -91,6 +93,10 @@ fn run_action_inner(
         Action::StartThrone => {
             ops::start_throne(layout, manifest)?;
             Ok((ActionOutcome::ThroneStarted, None))
+        }
+        Action::StopThrone => {
+            ops::stop_throne(layout)?;
+            Ok((ActionOutcome::ThroneStopped, None))
         }
         Action::ImportConfig(path) => {
             ops::import_wireguard_config_with_running(layout, &path, throne_running)?;
@@ -371,6 +377,7 @@ impl LlgApp {
                             format!("Updated: {}.", changed.join(", "))
                         }
                         ActionOutcome::ThroneStarted => "Throne started.".to_string(),
+                        ActionOutcome::ThroneStopped => "Throne stopped.".to_string(),
                         ActionOutcome::ConfigImported => {
                             "WireGuard config imported.".to_string()
                         }
@@ -731,11 +738,33 @@ impl eframe::App for LlgApp {
                     if !ready {
                         ui.label("Install dependencies before starting Throne.");
                     }
-                    if ui
-                        .add_enabled(!self.busy && ready, egui::Button::new("Start Throne"))
-                        .clicked()
-                    {
+                    let mut start_clicked = false;
+                    let mut stop_clicked = false;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.busy && ready && !self.throne_running,
+                                egui::Button::new("Start Throne"),
+                            )
+                            .clicked()
+                        {
+                            start_clicked = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.busy && self.throne_running,
+                                egui::Button::new("Stop Throne"),
+                            )
+                            .clicked()
+                        {
+                            stop_clicked = true;
+                        }
+                    });
+                    if start_clicked {
                         self.start_worker(Action::StartThrone, &ctx);
+                    }
+                    if stop_clicked {
+                        self.start_worker(Action::StopThrone, &ctx);
                     }
                     for note in &self.prereq_notes {
                         ui.label(egui::RichText::new(note).small());
@@ -1291,6 +1320,16 @@ mod tests {
         );
         assert_eq!(db_state_hint(true, false), None);
         assert_eq!(db_state_hint(true, true), None);
+    }
+
+    #[test]
+    fn run_action_stop_throne_errors_when_not_running() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let err = run_action_with_running(Action::StopThrone, &layout, &manifest, false, &mut |_| {})
+            .unwrap_err();
+        assert!(err.contains("not running"), "error was: {err}");
     }
 
 }

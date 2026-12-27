@@ -176,6 +176,10 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
     linux::launch_throne(layout, &throne_exe)
 }
 
+pub fn stop_throne(layout: &Layout) -> Result<(), String> {
+    linux::stop_throne_for_layout(layout)
+}
+
 pub fn ensure_deps_installed(
     layout: &Layout,
     manifest: &Manifest,
@@ -571,6 +575,14 @@ mod tests {
             get_tier_selection(&layout).unwrap(),
             Some(crate::throne_db::TierSelection { client: 2, server: 4 })
         );
+    }
+
+    #[test]
+    fn stop_throne_errors_when_not_running() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let err = stop_throne(&layout).unwrap_err();
+        assert!(err.contains("not running"), "error was: {err}");
     }
 
 }

@@ -26,7 +26,7 @@ You need your own WireGuard client config named **`wireguard.conf`**. It is not 
 
 1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
 2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**.
-3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start Throne** — Throne opens on that `Cx-Sy` profile and auto-starts it (Tun mode is already enabled).
+3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start Throne** — Throne opens on that `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Use **Stop Throne** in the LLG window to stop and close it.
 
 Step-by-step with screenshots: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
 

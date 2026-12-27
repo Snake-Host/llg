@@ -18,7 +18,7 @@ You need your own WireGuard client config named `wireguard.conf`. It is not incl
 3. Click **Import wireguard.conf...** and choose your WireGuard config file. LLG applies it without touching your custom Throne routing rules.
 4. In the LLG window, choose your **Client (upload)** tier (`C0..C7`) and **Server (download)** tier (`T0..T7`) in the **Routing tier** dropdowns — the default is `C0-S1` (`C0` / `T1`). In **Applications**, add or remove the apps routed through LLG (defaults: CS2 and Firefox).
 5. Click **Start Throne**. Throne opens on your chosen `Cx-Sy` profile and **auto-starts** it (Tun mode is already enabled) — you don't need to pick the Server tab, row, or click Start in Throne.
-6. Open CS2 or Firefox. Click **Stop** or close Throne to stop LLG.
+6. Open CS2 or Firefox. Click **Stop Throne** in the LLG window (or **Stop**/close Throne) to stop LLG.
 
 > Changing tiers, apps, or config needs Throne closed; close Throne completely first (a timestamped database backup is made before each change).
 

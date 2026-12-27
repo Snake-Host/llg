@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 pub fn resolve_data_dir(layout: &Layout, throne_data_env: Option<&str>) -> PathBuf {
     if let Some(value) = throne_data_env {
@@ -174,6 +175,162 @@ pub fn throne_running_for_data_dir(data_dir: &Path) -> bool {
         }
     }
     false
+}
+
+fn parse_uid_from_status(text: &str) -> Option<u32> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    None
+}
+
+fn parse_ppid_from_status(text: &str) -> Option<u32> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("PPid:") {
+            return rest.trim().parse().ok();
+        }
+    }
+    None
+}
+
+fn current_uid() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| parse_uid_from_status(&text))
+        .unwrap_or(u32::MAX)
+}
+
+fn collect_throne_processes_from(
+    proc_root: &Path,
+    data_dir: &Path,
+    self_uid: u32,
+) -> (Vec<u32>, Vec<u32>) {
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut gui_pids = Vec::new();
+    let mut core_candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid_text = name.to_string_lossy();
+        if pid_text.is_empty() || !pid_text.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        let pid_dir = entry.path();
+        let comm = fs::read_to_string(pid_dir.join("comm")).unwrap_or_default();
+        let comm = comm.trim();
+        if comm != "Throne" && comm != "ThroneCore" {
+            continue;
+        }
+        let status = fs::read_to_string(pid_dir.join("status")).unwrap_or_default();
+        if parse_uid_from_status(&status) != Some(self_uid) {
+            continue;
+        }
+        let ppid = parse_ppid_from_status(&status).unwrap_or(0);
+        if comm == "ThroneCore" {
+            core_candidates.push((pid, ppid));
+        } else {
+            let cmdline = fs::read(pid_dir.join("cmdline")).unwrap_or_default();
+            if cmdline_uses_data_dir(&cmdline, data_dir) {
+                gui_pids.push(pid);
+            }
+        }
+    }
+    gui_pids.sort_unstable();
+    gui_pids.dedup();
+    let gui_set: std::collections::HashSet<u32> = gui_pids.iter().copied().collect();
+    let mut core_pids: Vec<u32> = core_candidates
+        .into_iter()
+        .filter(|(_, ppid)| gui_set.contains(ppid))
+        .map(|(pid, _)| pid)
+        .collect();
+    core_pids.sort_unstable();
+    core_pids.dedup();
+    (gui_pids, core_pids)
+}
+
+fn pid_is_running(pid: u32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(index) = stat.rfind(')') else {
+        return false;
+    };
+    let state = stat[index + 1..].trim_start().chars().next().unwrap_or('Z');
+    !matches!(state, 'Z' | 'X')
+}
+
+fn wait_for_exit(pids: &[u32], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if pids.iter().all(|pid| !pid_is_running(*pid)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn send_signal(pid: u32, signal: i32) -> Result<(), String> {
+    let rc = unsafe { libc::kill(pid as libc::pid_t, signal) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(format!("failed to signal Throne process {pid}: {err}"))
+    }
+}
+
+pub fn stop_throne_for_layout(layout: &Layout) -> Result<(), String> {
+    let data_dir = portable_data_dir(layout);
+    let (gui_pids, core_pids) =
+        collect_throne_processes_from(Path::new("/proc"), &data_dir, current_uid());
+    if gui_pids.is_empty() && core_pids.is_empty() {
+        return Err("Throne is not running.".to_string());
+    }
+    let mut all_pids = gui_pids.clone();
+    all_pids.extend(core_pids.iter().copied());
+    all_pids.sort_unstable();
+    all_pids.dedup();
+    if gui_pids.is_empty() {
+        for pid in &core_pids {
+            send_signal(*pid, libc::SIGTERM)?;
+        }
+    } else {
+        for pid in &gui_pids {
+            send_signal(*pid, libc::SIGTERM)?;
+        }
+    }
+    if wait_for_exit(&all_pids, Duration::from_secs(5)) {
+        return Ok(());
+    }
+    for pid in &core_pids {
+        if pid_is_running(*pid) {
+            let _ = send_signal(*pid, libc::SIGTERM);
+        }
+    }
+    if wait_for_exit(&all_pids, Duration::from_secs(2)) {
+        return Ok(());
+    }
+    for pid in &all_pids {
+        if pid_is_running(*pid) {
+            let _ = send_signal(*pid, libc::SIGKILL);
+        }
+    }
+    if wait_for_exit(&all_pids, Duration::from_secs(2)) {
+        return Ok(());
+    }
+    Err("Could not stop Throne. Close it manually and try again.".to_string())
 }
 
 pub fn any_throne_running() -> bool {
@@ -517,6 +674,79 @@ mod tests {
         make_proc_entry(tmp.path(), "2", Some("helper"), Some("/usr/libexec/helper"));
         make_proc_entry(tmp.path(), "3", Some("missing"), None);
         assert!(collect_processes_from(tmp.path()).is_empty());
+    }
+
+    fn make_stub_proc(
+        proc_root: &Path,
+        pid: &str,
+        comm: &str,
+        args: &[&str],
+        uid: u32,
+        ppid: u32,
+    ) {
+        let dir = proc_root.join(pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+        let mut cmdline = Vec::new();
+        for arg in args {
+            cmdline.extend_from_slice(arg.as_bytes());
+            cmdline.push(0);
+        }
+        fs::write(dir.join("cmdline"), cmdline).unwrap();
+        fs::write(
+            dir.join("status"),
+            format!("Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nPPid:\t{ppid}\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn collect_throne_processes_matches_data_dir_and_children() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let data_dir = Path::new("/tmp/llg-home/throne");
+        make_stub_proc(root, "101", "Throne", &["/path/Throne", "-appdata", "/tmp/llg-home/throne"], 1000, 1);
+        make_stub_proc(root, "102", "ThroneCore", &["/path/ThroneCore"], 1000, 101);
+        make_stub_proc(root, "103", "Throne", &["/path/Throne", "-appdata", "/tmp/other/throne"], 1000, 1);
+        make_stub_proc(root, "104", "Throne", &["/path/Throne", "-appdata", "/tmp/llg-home/throne"], 2000, 1);
+        make_stub_proc(root, "105", "ThroneCore", &["/path/ThroneCore"], 1000, 103);
+        make_stub_proc(root, "106", "ThroneCore", &["/path/ThroneCore"], 1000, 1);
+        make_stub_proc(root, "107", "Throne", &["/path/Throne", "-appdata", "/tmp/llg-home/throne"], 1000, 1);
+        assert_eq!(
+            collect_throne_processes_from(root, data_dir, 1000),
+            (vec![101, 107], vec![102])
+        );
+    }
+
+    #[test]
+    fn stop_throne_for_layout_stops_matching_process() {
+        use std::process::{Command, Stdio};
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let fake = tmp.path().join("Throne");
+        fs::copy("/bin/bash", &fake).unwrap();
+        let data_dir = portable_data_dir(&layout);
+        let mut child = Command::new(&fake)
+            .arg("-c")
+            .arg("read line")
+            .arg(&data_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        stop_throne_for_layout(&layout).unwrap();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(!status.success() || status.code().is_none());
+        assert!(stop_throne_for_layout(&layout)
+            .unwrap_err()
+            .contains("not running"));
     }
 
 }
