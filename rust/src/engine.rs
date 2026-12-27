@@ -739,26 +739,15 @@ mod tests {
         }
     }
 
-    fn exiting_child() -> Result<Child, String> {
-        #[cfg(unix)]
-        {
-            Command::new("/bin/true")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|err| format!("exiting child: {err}"))
-        }
-        #[cfg(windows)]
-        {
-            Command::new("cmd")
-                .args(["/C", "exit", "0"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|err| format!("exiting child: {err}"))
-        }
+    fn child_that_exits_after_spawn_delay() -> Result<Child, String> {
+        let child = fake_child(30)?;
+        let identity = platform::process_identity(child.id())
+            .ok_or_else(|| "could not identify fake exiting child".to_string())?;
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            let _ = platform::terminate_process(&identity);
+        });
+        Ok(child)
     }
 
     impl EngineBackend for FakeBackend {
@@ -799,7 +788,7 @@ mod tests {
             if self.fail_singbox {
                 Err("fake sing-box start failure".to_string())
             } else if self.exit_singbox_immediately {
-                exiting_child()
+                child_that_exits_after_spawn_delay()
             } else {
                 fake_child(30)
             }
