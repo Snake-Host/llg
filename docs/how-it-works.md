@@ -42,4 +42,4 @@ The tradeoff is bandwidth: higher tiers multiply traffic. That is why LLG defaul
 
 ## The server side
 
-LLG ships an example self-hostable VPS stack in `server/` with **wg-easy** (WireGuard management UI + kernel WireGuard) and **UDPspeeder** listening on UDP ports `33820`–`33827` for download tiers T0–T7. Direct WireGuard tunnels use UDP `33819`. See [Server deployment](server-deployment.md).
+The self-hostable VPS stack lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) with **wg-easy** (WireGuard management UI + kernel WireGuard) and **UDPspeeder** listening on UDP ports `33820`–`33827` for download tiers T0–T7. Direct WireGuard tunnels use UDP `33819`.

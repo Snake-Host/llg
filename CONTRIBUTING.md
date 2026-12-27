@@ -27,12 +27,10 @@ cargo check --locked
 cargo test --locked
 ```
 
-For script changes, run syntax checks where possible:
+For build-script changes, run a syntax check:
 
 ```bash
-bash -n rust/build.sh server/vps-start.sh \
-  server/LossLessGaming/udpspeeder/container-start.sh \
-  server/LossLessGaming/wg-easy/entrypoint.sh
+bash -n rust/build.sh
 ```
 
 ## Pull requests

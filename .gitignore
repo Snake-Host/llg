@@ -10,7 +10,6 @@ client/config/*.db-wal
 client/config/*.db-shm
 client/windows/llg-wg.conf
 client/windows/run-throne-admin-error.log
-server/LossLessGaming/wg-easy/etc_wireguard/
 
 # Rust single-binary build outputs
 /rust/target/

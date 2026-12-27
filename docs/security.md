@@ -7,7 +7,7 @@ Never share, paste, or commit:
 - `endpoint.json`
 - `llg-wg.conf` (Windows kernel tunnel config)
 - Throne runtime databases (`throne.db` and its backups)
-- VPS server WireGuard state (`server/LossLessGaming/wg-easy/etc_wireguard/`)
+- VPS server WireGuard state (in the separate `llg-server` repository deployment: `wg-easy/etc_wireguard/`)
 - LLG's database/code backups if they contain any of the above
 
 The template database in this repository (`client/config/throne-template.db`) is scrubbed and contains no real keys.
@@ -45,7 +45,7 @@ The platform manifest is embedded in the binary (baseline) and can be refreshed 
 4. On both Linux and Windows, LLG backs up the database and updates in place; your routing rules, custom profiles, and other settings remain (Windows normalizes `.exe` rule names and regenerates `llg-wg.conf`).
 5. Revoke/delete the old peer on the server once the new one works.
 
-On the server, treat `wg-easy/etc_wireguard/` as secrets; keep backups outside the repository and restrict access to the VPS.
+On the server (see [llg-server](https://github.com/Snake-Host/llg-server)), treat `wg-easy/etc_wireguard/` as secrets; keep backups outside the repository and restrict access to the VPS.
 
 ## If you share logs or screenshots
 

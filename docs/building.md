@@ -70,11 +70,12 @@ llg/
   client/runtime-manifest.json          Pinned Linux runtime dependency manifest
   client/runtime-manifest-windows.json  Pinned Windows runtime dependency manifest
   client/config/                        Scrubbed Throne template DB and dummy socks config
-  server/                    Example VPS Compose stack (wg-easy + UDPspeeder)
   docs/                      Markdown documentation and origin story
   dist/                      Quick-start README, images, built release binaries
   licenses/                  Third-party license texts
   VERSIONS.txt               SHA-256 hashes of bundled payloads
 ```
+
+The VPS server stack lives in the separate [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) repository.
 
 See [Contributing](../CONTRIBUTING.md) for the CLA and PR checklist.

@@ -4,4 +4,3 @@ Runtime dependencies for Linux and Windows are pinned with SHA-256 hashes in
 client/runtime-manifest.json and client/runtime-manifest-windows.json.
 
 ace973210d88cd029b5417b6e9d0de7c868d312d9a0b1a78b5fca03668ca5ef4  client/config/throne-template.db
-139db5d51d7eb0a18c67647949a1ad26d912c29156f194f9e47aaef8876e8849  server/LossLessGaming/udpspeeder/udpspeeder-20261202.0.tar.gz

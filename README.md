@@ -2,7 +2,7 @@
 
 LLG is a portable **WireGuard + UDPspeeder (FEC)** launcher that reduces packet loss for selected games and apps while every other app keeps using your normal internet connection.
 
-It ships a Rust client for Linux and Windows, plus a self-hostable VPS server stack with wg-easy and UDPspeeder.
+It ships a Rust client for Linux and Windows. The self-hostable VPS server stack (wg-easy + UDPspeeder) lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server).
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE) [![Commercial license available](https://img.shields.io/badge/license-commercial%20available-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -53,7 +53,7 @@ Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 
 - **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage WireGuard/TUN interfaces at runtime. No root needed for setup.
 - **Windows:** Windows 10/11, an Administrator account (the GUI requests UAC elevation; WireGuard for Windows is installed automatically when missing), internet on first run for downloads/installer.
-- **Server:** a VPS running the included wg-easy + UDPspeeder Compose stack (or your own compatible server). See [Server deployment](docs/server-deployment.md).
+- **Server:** a VPS running the [LLG server stack](https://github.com/Snake-Host/llg-server) (wg-easy + UDPspeeder) or your own compatible server.
 - **Client config:** your own `wireguard.conf` with private key, address, peer public key, and endpoint.
 
 ## Documentation
@@ -66,7 +66,7 @@ Everything lives in markdown under [`docs/`](docs/):
 - [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `S0..S7` tables and guidance
 - [Linux client guide](docs/linux-client.md) — files, in-place updates, dependency updates, reset, CLI
 - [Windows client guide](docs/windows-client.md) — GUI flow, Administrator/UAC, auto-installed WireGuard, files/CLI
-- [Server deployment](docs/server-deployment.md) — VPS Compose stack (wg-easy + UDPspeeder)
+- [Server deployment](https://github.com/Snake-Host/llg-server) — VPS Compose stack (wg-easy + UDPspeeder, separate repo)
 - [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues
 - [Security and key rotation](docs/security.md) — secrets, permissions, verified downloads
 - [Building and releasing](docs/building.md) — local builds, tests, runtime manifest, manual releases
@@ -79,7 +79,6 @@ llg/
   client/runtime-manifest.json             Pinned Linux runtime dependency manifest
   client/runtime-manifest-windows.json     Pinned Windows runtime dependency manifest
   client/config/                           Scrubbed Throne template DB and dummy socks config
-  server/                        Example VPS Compose stack (wg-easy + UDPspeeder)
   docs/                          Markdown documentation (linked above)
   dist/                          Release quick-start README and images
   licenses/                      Third-party license texts

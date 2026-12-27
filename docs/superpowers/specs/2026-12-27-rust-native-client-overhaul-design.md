@@ -12,7 +12,7 @@ and LLG has no persistent logs to diagnose failures remotely.
 
 This overhaul makes the LLG client a single Rust application that directly owns
 configuration, process routing, WireGuard, UDPspeeder, `sing-box`, lifecycle control,
-and diagnostic logging. The server stack and repository build scripts are out of scope.
+and diagnostic logging. The VPS server stack lives in the separate [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) repository; repository build scripts are out of scope.
 
 ## Goals
 
