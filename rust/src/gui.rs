@@ -5,10 +5,11 @@ use crate::deps;
 use crate::linux;
 use crate::manifest::{self, Manifest};
 use crate::ops;
-use crate::throne_db;
+use crate::throne_db::{self, AppMatchKind, RoutedApp, TierSelection};
 use crate::wgconfig::WgConfig;
 use eframe::egui;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -34,6 +35,15 @@ pub enum Action {
     StartThrone,
     ImportConfig(PathBuf),
     ResetToDefaults,
+    AddApp {
+        name: String,
+        kind: AppMatchKind,
+        value: String,
+    },
+    RemoveApp {
+        rule_order: i64,
+    },
+    SetTier(TierSelection),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +60,9 @@ pub enum ActionOutcome {
     ThroneStarted,
     ConfigImported,
     ResetDone,
+    AppAdded,
+    AppRemoved,
+    TierSet,
 }
 
 fn run_action_inner(
@@ -86,6 +99,18 @@ fn run_action_inner(
         Action::ResetToDefaults => {
             ops::reset_to_defaults_with_running(layout, throne_running)?;
             Ok((ActionOutcome::ResetDone, None))
+        }
+        Action::AddApp { name, kind, value } => {
+            ops::add_routed_app_with_running(layout, &name, kind, &value, throne_running)?;
+            Ok((ActionOutcome::AppAdded, None))
+        }
+        Action::RemoveApp { rule_order } => {
+            ops::remove_routed_app_with_running(layout, rule_order, throne_running)?;
+            Ok((ActionOutcome::AppRemoved, None))
+        }
+        Action::SetTier(selection) => {
+            ops::set_tier_selection_with_running(layout, selection, throne_running)?;
+            Ok((ActionOutcome::TierSet, None))
         }
     }
 }
@@ -134,6 +159,14 @@ struct LlgApp {
     vps_addr: Option<String>,
     prereq_notes: Vec<String>,
     suggested_config: Option<PathBuf>,
+    routed_apps: Vec<RoutedApp>,
+    tier_selection: TierSelection,
+    add_dialog_open: bool,
+    process_list: Vec<linux::RunningProcess>,
+    process_search: String,
+    selected_process: Option<usize>,
+    browsed_path: Option<PathBuf>,
+    match_kind: AppMatchKind,
     busy: bool,
     message: Option<String>,
     error: Option<String>,
@@ -175,6 +208,14 @@ impl LlgApp {
             vps_addr: None,
             prereq_notes: Vec::new(),
             suggested_config,
+            routed_apps: Vec::new(),
+            tier_selection: TierSelection { client: 0, server: 1 },
+            add_dialog_open: false,
+            process_list: Vec::new(),
+            process_search: String::new(),
+            selected_process: None,
+            browsed_path: None,
+            match_kind: AppMatchKind::ProgramName,
             busy: false,
             message: None,
             error: None,
@@ -206,6 +247,21 @@ impl LlgApp {
             throne_db::is_configured(&linux::portable_throne_db_path(&self.layout));
         self.throne_running = linux::throne_running_for_layout(&self.layout);
         self.prereq_notes = linux::prerequisite_guidance();
+        self.routed_apps = ops::list_routed_apps(&self.layout).unwrap_or_default();
+        self.tier_selection = ops::get_tier_selection(&self.layout)
+            .ok()
+            .flatten()
+            .unwrap_or(TierSelection { client: 0, server: 1 });
+    }
+
+    fn can_edit_routing(&self) -> bool {
+        !self.busy && !self.throne_running && self.db_configured
+    }
+
+    fn candidate_already_routed(&self, kind: AppMatchKind, value: &str) -> bool {
+        self.routed_apps
+            .iter()
+            .any(|app| app.kind == kind && app.value.split(", ").any(|item| item == value))
     }
 
     fn deps_ready(&self) -> bool {
@@ -286,6 +342,9 @@ impl LlgApp {
                     if let Some(manifest) = message.manifest {
                         self.manifest = manifest;
                     }
+                    if matches!(outcome, ActionOutcome::TierSet) {
+                        self.refresh();
+                    }
                     self.message = Some(match outcome {
                         ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
                         ActionOutcome::DepsUpdated(changed) if changed.is_empty() => {
@@ -301,6 +360,12 @@ impl LlgApp {
                         ActionOutcome::ResetDone => {
                             "Defaults restored. Your WireGuard config was kept.".to_string()
                         }
+                        ActionOutcome::AppAdded => "Application added.".to_string(),
+                        ActionOutcome::AppRemoved => "Application removed.".to_string(),
+                        ActionOutcome::TierSet => format!(
+                            "Tier set to C{}-S{}. Start Throne will auto-start it.",
+                            self.tier_selection.client, self.tier_selection.server
+                        ),
                     });
                     self.refresh();
                 }
@@ -345,6 +410,60 @@ fn describe_install_event(event: &deps::InstallEvent) -> String {
             format!("{component}: extracting...")
         }
         deps::InstallEvent::Done { component } => format!("{component}: ready"),
+    }
+}
+
+fn tier_fec_label(index: u8) -> &'static str {
+    const LABELS: [&str; 8] = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
+    LABELS.get(index as usize).copied().unwrap_or("1:0")
+}
+
+fn filter_processes<'a>(
+    processes: &'a [linux::RunningProcess],
+    query: &str,
+) -> Vec<&'a linux::RunningProcess> {
+    let query = query.trim().to_ascii_lowercase();
+    processes
+        .iter()
+        .filter(|process| {
+            query.is_empty()
+                || process.name.to_ascii_lowercase().contains(&query)
+                || process.path.to_ascii_lowercase().contains(&query)
+        })
+        .collect()
+}
+
+fn build_add_candidate(
+    processes: &[linux::RunningProcess],
+    selected_process: Option<usize>,
+    browsed_path: Option<&Path>,
+    match_kind: AppMatchKind,
+) -> Option<(String, String)> {
+    if let Some(index) = selected_process {
+        let process = processes.get(index)?;
+        let value = match match_kind {
+            AppMatchKind::ProgramName => process.name.clone(),
+            AppMatchKind::ExactPath => process.path.clone(),
+        };
+        if process.name.trim().is_empty() || value.trim().is_empty() {
+            None
+        } else {
+            Some((process.name.clone(), value))
+        }
+    } else if let Some(path) = browsed_path {
+        let name = linux::app_name_from_path(path)?;
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let value = match match_kind {
+            AppMatchKind::ProgramName => name.clone(),
+            AppMatchKind::ExactPath => canonical.to_string_lossy().to_string(),
+        };
+        if value.trim().is_empty() {
+            None
+        } else {
+            Some((name, value))
+        }
+    } else {
+        None
     }
 }
 
@@ -448,6 +567,116 @@ impl eframe::App for LlgApp {
                 });
                 ui.add_space(8.0);
                 ui.group(|ui| {
+                    ui.heading("Routing tier");
+                    let can_edit = self.can_edit_routing();
+                    let mut requested_tier: Option<TierSelection> = None;
+                    ui.add_enabled_ui(can_edit, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Client (upload):");
+                            egui::ComboBox::from_id_salt("client_tier")
+                                .selected_text(format!("C{}", self.tier_selection.client))
+                                .show_ui(ui, |ui| {
+                                    for client in 0..=7u8 {
+                                        if ui
+                                            .selectable_label(
+                                                self.tier_selection.client == client,
+                                                format!("C{client}"),
+                                            )
+                                            .clicked()
+                                            && client != self.tier_selection.client
+                                        {
+                                            requested_tier = Some(TierSelection {
+                                                client,
+                                                server: self.tier_selection.server,
+                                            });
+                                        }
+                                    }
+                                });
+                            ui.label("Server (download):");
+                            egui::ComboBox::from_id_salt("server_tier")
+                                .selected_text(format!("T{}", self.tier_selection.server))
+                                .show_ui(ui, |ui| {
+                                    for server in 0..=7u8 {
+                                        if ui
+                                            .selectable_label(
+                                                self.tier_selection.server == server,
+                                                format!("T{server}"),
+                                            )
+                                            .clicked()
+                                            && server != self.tier_selection.server
+                                        {
+                                            requested_tier = Some(TierSelection {
+                                                client: self.tier_selection.client,
+                                                server,
+                                            });
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                    ui.label(format!(
+                        "Selected profile: C{}-S{} — upload C{} ({}), download S{} ({})",
+                        self.tier_selection.client,
+                        self.tier_selection.server,
+                        self.tier_selection.client,
+                        tier_fec_label(self.tier_selection.client),
+                        self.tier_selection.server,
+                        tier_fec_label(self.tier_selection.server),
+                    ));
+                    if !self.db_configured {
+                        ui.label("Import a WireGuard config first.");
+                    } else if self.throne_running {
+                        ui.label("Close Throne to change tiers and applications.");
+                    }
+                    if let Some(selection) = requested_tier {
+                        self.start_worker(Action::SetTier(selection), &ctx);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.heading("Applications");
+                    let can_edit = self.can_edit_routing();
+                    let apps = self.routed_apps.clone();
+                    if apps.is_empty() {
+                        ui.label("No applications routed yet.");
+                    }
+                    for app in apps {
+                        ui.horizontal(|ui| {
+                            let kind_label = match app.kind {
+                                AppMatchKind::ProgramName => "program name",
+                                AppMatchKind::ExactPath => "path",
+                            };
+                            ui.label(format!("{} — {}: {}", app.name, kind_label, app.value));
+                            if ui
+                                .add_enabled(can_edit, egui::Button::new("Remove"))
+                                .clicked()
+                            {
+                                self.start_worker(Action::RemoveApp { rule_order: app.rule_order }, &ctx);
+                            }
+                        });
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.busy && can_edit && !self.add_dialog_open,
+                            egui::Button::new("Add application..."),
+                        )
+                        .clicked()
+                    {
+                        self.add_dialog_open = true;
+                        self.process_search.clear();
+                        self.selected_process = None;
+                        self.browsed_path = None;
+                        self.match_kind = AppMatchKind::ProgramName;
+                        self.process_list = linux::running_processes();
+                    }
+                    if !self.db_configured {
+                        ui.label("Import a WireGuard config first.");
+                    } else if self.throne_running {
+                        ui.label("Close Throne to change tiers and applications.");
+                    }
+                });
+                ui.add_space(8.0);
+                ui.group(|ui| {
                     ui.heading("Throne");
                     ui.label(if self.throne_running {
                         "Throne is running."
@@ -489,6 +718,9 @@ impl eframe::App for LlgApp {
                 }
             });
         });
+        if self.add_dialog_open {
+            self.show_add_dialog(&ctx);
+        }
         if self.pending_reset_confirmation {
             let mut open = true;
             egui::Window::new("Reset to defaults")
@@ -521,6 +753,157 @@ impl eframe::App for LlgApp {
         } else {
             Duration::from_millis(300)
         });
+    }
+}
+
+impl LlgApp {
+    fn show_add_dialog(&mut self, ctx: &egui::Context) {
+        let can_edit = self.can_edit_routing();
+        let processes_snapshot = self.process_list.clone();
+        let search = self.process_search.clone();
+        let visible: Vec<(usize, linux::RunningProcess)> = {
+            let refs = filter_processes(&processes_snapshot, &search);
+            let mut out = Vec::new();
+            for item in refs {
+                if let Some(index) = processes_snapshot.iter().position(|process| process == item) {
+                    out.push((index, item.clone()));
+                }
+            }
+            out
+        };
+        let mut open = true;
+        let mut search_edit = search;
+        let mut selected_process = self.selected_process;
+        let mut browsed_path = self.browsed_path.clone();
+        let mut match_kind = self.match_kind;
+        let mut refresh_clicked = false;
+        let mut browse_clicked = false;
+        let mut add_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Window::new("Add application")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Search:");
+                    ui.text_edit_singleline(&mut search_edit);
+                    if ui.button("Refresh").clicked() {
+                        refresh_clicked = true;
+                    }
+                });
+                if ui.button("Browse for executable...").clicked() {
+                    browse_clicked = true;
+                }
+                if let Some(path) = &browsed_path {
+                    ui.label(format!("Selected executable: {}", path.display()));
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        if visible.is_empty() {
+                            ui.label("No running applications matched.");
+                        }
+                        for (index, process) in &visible {
+                            let label_text = format!("{} — {}", process.name, process.path);
+                            if ui
+                                .selectable_label(selected_process == Some(*index), label_text)
+                                .clicked()
+                            {
+                                selected_process = Some(*index);
+                                browsed_path = None;
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Match by:");
+                    ui.radio_value(&mut match_kind, AppMatchKind::ProgramName, "Program name");
+                    ui.radio_value(&mut match_kind, AppMatchKind::ExactPath, "Exact path");
+                });
+                let preview = build_add_candidate(
+                    &processes_snapshot,
+                    selected_process,
+                    browsed_path.as_deref(),
+                    match_kind,
+                );
+                let mut duplicate = false;
+                match &preview {
+                    Some((name, value)) => {
+                        let kind_label = match match_kind {
+                            AppMatchKind::ProgramName => "program name",
+                            AppMatchKind::ExactPath => "path",
+                        };
+                        ui.label(format!("Will route: {} — {}: {}", name, kind_label, value));
+                        duplicate = self.candidate_already_routed(match_kind, value);
+                        if duplicate {
+                            ui.label("That application is already routed.");
+                        } else if !can_edit {
+                            ui.label("Close Throne or import a WireGuard config before adding applications.");
+                        }
+                    }
+                    None => {
+                        ui.label("Choose a running application or browse for an executable.");
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                    let add_enabled =
+                        can_edit && !self.busy && preview.is_some() && !duplicate;
+                    if ui
+                        .add_enabled(add_enabled, egui::Button::new("Add"))
+                        .clicked()
+                    {
+                        add_clicked = true;
+                    }
+                });
+            });
+        if cancel_clicked {
+            open = false;
+        }
+        self.process_search = search_edit;
+        self.selected_process = selected_process;
+        self.browsed_path = browsed_path;
+        self.match_kind = match_kind;
+        if refresh_clicked {
+            self.process_list = linux::running_processes();
+        }
+        if browse_clicked {
+            if let Some(path) = rfd::FileDialog::new().pick_file() {
+                self.browsed_path = Some(path);
+                self.selected_process = None;
+            }
+        }
+        if add_clicked {
+            let candidate = build_add_candidate(
+                &self.process_list,
+                self.selected_process,
+                self.browsed_path.as_deref(),
+                self.match_kind,
+            );
+            if let Some((name, value)) = candidate {
+                if self.can_edit_routing()
+                    && !self.candidate_already_routed(self.match_kind, &value)
+                {
+                    self.start_worker(
+                        Action::AddApp {
+                            name,
+                            kind: self.match_kind,
+                            value,
+                        },
+                        ctx,
+                    );
+                    self.add_dialog_open = false;
+                    open = false;
+                }
+            }
+        }
+        if !open {
+            self.add_dialog_open = false;
+        }
     }
 }
 
@@ -649,4 +1032,144 @@ mod tests {
         let lower = err.to_lowercase();
         assert!(lower.contains("setup") || lower.contains("update"), "error was: {err}");
     }
+    #[test]
+    fn tier_fec_label_and_process_filter() {
+        let expected = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
+        for (index, label) in expected.iter().enumerate() {
+            assert_eq!(tier_fec_label(index as u8), *label);
+        }
+        let processes = vec![
+            linux::RunningProcess {
+                name: "Firefox".to_string(),
+                path: "/usr/bin/firefox".to_string(),
+            },
+            linux::RunningProcess {
+                name: "cs2".to_string(),
+                path: "/home/u/.steam/cs2".to_string(),
+            },
+        ];
+        assert_eq!(filter_processes(&processes, "fire").len(), 1);
+        assert_eq!(filter_processes(&processes, "STEAM").len(), 1);
+        assert_eq!(filter_processes(&processes, "").len(), 2);
+        assert!(filter_processes(&processes, "missing").is_empty());
+    }
+
+    #[test]
+    fn run_action_add_remove_app_and_set_tier() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        copy_template_db(&layout);
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let outcome = run_action_with_running(
+            Action::AddApp {
+                name: "Dota 2".to_string(),
+                kind: crate::throne_db::AppMatchKind::ProgramName,
+                value: "dota2".to_string(),
+            },
+            &layout,
+            &manifest,
+            false,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ActionOutcome::AppAdded);
+        let apps = ops::list_routed_apps(&layout).unwrap();
+        let added = apps.iter().find(|app| app.value == "dota2").unwrap();
+        let rule_order = added.rule_order;
+        let outcome = run_action_with_running(
+            Action::RemoveApp { rule_order },
+            &layout,
+            &manifest,
+            false,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ActionOutcome::AppRemoved);
+        assert!(!ops::list_routed_apps(&layout)
+            .unwrap()
+            .iter()
+            .any(|app| app.value == "dota2"));
+
+        let outcome = run_action_with_running(
+            Action::SetTier(crate::throne_db::TierSelection { client: 3, server: 5 }),
+            &layout,
+            &manifest,
+            false,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, ActionOutcome::TierSet);
+        assert_eq!(
+            ops::get_tier_selection(&layout).unwrap(),
+            Some(crate::throne_db::TierSelection { client: 3, server: 5 })
+        );
+        let db = crate::linux::portable_throne_db_path(&layout);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let remember_enable: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'remember_enable'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remember_enable, "true");
+    }
+
+    #[test]
+    fn run_action_app_and_tier_refuse_when_throne_running() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        copy_template_db(&layout);
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let err = run_action_with_running(
+            Action::AddApp {
+                name: "Dota 2".to_string(),
+                kind: crate::throne_db::AppMatchKind::ProgramName,
+                value: "dota2".to_string(),
+            },
+            &layout,
+            &manifest,
+            true,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, "Throne is running. Close it completely, then try again.");
+        let err = run_action_with_running(
+            Action::SetTier(crate::throne_db::TierSelection { client: 1, server: 2 }),
+            &layout,
+            &manifest,
+            true,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, "Throne is running. Close it completely, then try again.");
+        assert_eq!(ops::list_routed_apps(&layout).unwrap().len(), 2);
+        assert_eq!(ops::get_tier_selection(&layout).unwrap(), None);
+    }
+
+    #[test]
+    fn app_refresh_caches_apps_and_tier() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        copy_template_db(&layout);
+        ops::add_routed_app_with_running(
+            &layout,
+            "Dota 2",
+            crate::throne_db::AppMatchKind::ProgramName,
+            "dota2",
+            false,
+        )
+        .unwrap();
+        ops::set_tier_selection_with_running(
+            &layout,
+            crate::throne_db::TierSelection { client: 3, server: 5 },
+            false,
+        )
+        .unwrap();
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
+        assert_eq!(app.routed_apps.len(), 3);
+        assert!(app.routed_apps.iter().any(|app| app.value == "dota2"));
+        assert_eq!(
+            app.tier_selection,
+            crate::throne_db::TierSelection { client: 3, server: 5 }
+        );
+    }
+
 }

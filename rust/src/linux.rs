@@ -327,7 +327,6 @@ pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
     processes
 }
 
-#[allow(dead_code)]
 pub fn running_processes() -> Vec<RunningProcess> {
     collect_processes_from(Path::new("/proc"))
 }
