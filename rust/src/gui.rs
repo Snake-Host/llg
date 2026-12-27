@@ -1038,6 +1038,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn require_display_guides_to_cli_when_headless() {
         for err in [
