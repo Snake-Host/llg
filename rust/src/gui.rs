@@ -56,6 +56,7 @@ fn run_action_inner(
     action: Action,
     layout: &Layout,
     manifest: &Manifest,
+    throne_running: bool,
     emit: &mut dyn FnMut(UiEvent),
 ) -> Result<(ActionOutcome, Option<Manifest>), String> {
     match action {
@@ -79,24 +80,34 @@ fn run_action_inner(
             Ok((ActionOutcome::ThroneStarted, None))
         }
         Action::ImportConfig(path) => {
-            ops::import_wireguard_config(layout, &path)?;
+            ops::import_wireguard_config_with_running(layout, &path, throne_running)?;
             Ok((ActionOutcome::ConfigImported, None))
         }
         Action::ResetToDefaults => {
-            ops::reset_to_defaults(layout)?;
+            ops::reset_to_defaults_with_running(layout, throne_running)?;
             Ok((ActionOutcome::ResetDone, None))
         }
     }
 }
 
-#[allow(dead_code)]
 pub fn run_action(
     action: Action,
     layout: &Layout,
     manifest: &Manifest,
     emit: &mut dyn FnMut(UiEvent),
 ) -> Result<ActionOutcome, String> {
-    run_action_inner(action, layout, manifest, emit).map(|(outcome, _)| outcome)
+    run_action_with_running(action, layout, manifest, linux::throne_running(), emit)
+}
+
+fn run_action_with_running(
+    action: Action,
+    layout: &Layout,
+    manifest: &Manifest,
+    throne_running: bool,
+    emit: &mut dyn FnMut(UiEvent),
+) -> Result<ActionOutcome, String> {
+    run_action_inner(action, layout, manifest, throne_running, emit)
+        .map(|(outcome, _)| outcome)
 }
 
 #[derive(Clone)]
@@ -134,7 +145,8 @@ impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
         let legacy = linux::legacy_throne_db_path();
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
-        Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar)
+        let running = linux::throne_running();
+        Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
     }
 
     fn new_with_sources(
@@ -142,8 +154,9 @@ impl LlgApp {
         manifest: Manifest,
         legacy_db: Option<&Path>,
         sidecar: Option<PathBuf>,
+        throne_running: bool,
     ) -> Self {
-        if !linux::throne_running() {
+        if !throne_running {
             let _ = linux::migrate_legacy_db(&layout, legacy_db);
         }
         let suggested_config = if layout.wireguard_conf().is_file() {
@@ -218,7 +231,8 @@ impl LlgApp {
                     manifest: None,
                 });
             };
-            match run_action_inner(action, &layout, &manifest, &mut emit) {
+            let running = linux::throne_running();
+            match run_action_inner(action, &layout, &manifest, running, &mut emit) {
                 Ok((outcome, new_manifest)) => {
                     let _ = tx.send(WorkerMessage {
                         event: UiEvent::Finished(outcome),
@@ -570,9 +584,13 @@ mod tests {
         let manifest = crate::manifest::Manifest::embedded().unwrap();
         let mut events = Vec::new();
         let outcome =
-            run_action(Action::ImportConfig(conf), &layout, &manifest, &mut |event| {
-                events.push(event)
-            })
+            run_action_with_running(
+                Action::ImportConfig(conf),
+                &layout,
+                &manifest,
+                false,
+                &mut |event| events.push(event),
+            )
             .unwrap();
         assert_eq!(outcome, ActionOutcome::ConfigImported);
         let db = crate::linux::portable_throne_db_path(&layout);
@@ -590,7 +608,7 @@ mod tests {
         )
         .unwrap();
         let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(layout, manifest, None, None);
+        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
         assert_eq!(app.vps_addr.as_deref(), Some("203.0.113.1"));
     }
 
@@ -615,6 +633,7 @@ mod tests {
             manifest,
             Some(&legacy_db),
             Some(sidecar.clone()),
+            false,
         );
         assert!(crate::linux::portable_throne_db_path(&layout).is_file());
         assert_eq!(app.suggested_config.as_deref(), Some(sidecar.as_path()));
@@ -625,7 +644,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let layout = gui_test_layout(&tmp);
         let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let err = run_action(Action::StartThrone, &layout, &manifest, &mut |_| {}).unwrap_err();
+        let err = run_action_with_running(Action::StartThrone, &layout, &manifest, false, &mut |_| {}).unwrap_err();
         let lower = err.to_lowercase();
         assert!(lower.contains("setup") || lower.contains("update"), "error was: {err}");
     }

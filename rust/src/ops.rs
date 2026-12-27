@@ -67,11 +67,19 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
+    import_wireguard_config_with_running(layout, source, linux::throne_running())
+}
+
+pub(crate) fn import_wireguard_config_with_running(
+    layout: &Layout,
+    source: &Path,
+    throne_running: bool,
+) -> Result<ApplyOutcome, String> {
     let wg = wgconfig::parse_wg_config(source)?;
     let source_bytes = fs::read(source)
         .map_err(|err| format!("cannot read WireGuard config {}: {}", source.display(), err))?;
     let vps_addr = wg.resolve_vps_addr();
-    ensure_throne_closed(linux::throne_running())?;
+    ensure_throne_closed(throne_running)?;
     assets::ensure_extracted(layout)?;
 
     let db = linux::portable_throne_db_path(layout);
@@ -103,7 +111,14 @@ pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOu
 }
 
 pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
-    ensure_throne_closed(linux::throne_running())?;
+    reset_to_defaults_with_running(layout, linux::throne_running())
+}
+
+pub(crate) fn reset_to_defaults_with_running(
+    layout: &Layout,
+    throne_running: bool,
+) -> Result<Option<PathBuf>, String> {
+    ensure_throne_closed(throne_running)?;
     assets::ensure_extracted(layout)?;
     let db = linux::portable_throne_db_path(layout);
     let backup = throne_db::reset_to_template(&db, &layout.template_db())?;
@@ -269,7 +284,7 @@ mod tests {
         seed_custom(&db);
 
         let source = write_conf(&tmp, "input.conf", &valid_conf_text());
-        let outcome = import_wireguard_config(&layout, &source).unwrap();
+        let outcome = import_wireguard_config_with_running(&layout, &source, false).unwrap();
         assert_eq!(outcome.vps_addr, "2001:db8::1");
         assert_eq!(outcome.wg.endpoint_host, "2001:db8::1");
         assert_eq!(outcome.wg.endpoint_port, 51820);
@@ -292,7 +307,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
         let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
-        import_wireguard_config(&layout, &source).unwrap();
+        import_wireguard_config_with_running(&layout, &source, false).unwrap();
         let saved = layout.wireguard_conf();
         let db = crate::linux::portable_throne_db_path(&layout);
         let saved_before = fs::read(&saved).unwrap();
@@ -304,7 +319,7 @@ mod tests {
             "bad.conf",
             "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = peer\nEndpoint = 203.0.113.1:51820\n",
         );
-        let err = import_wireguard_config(&layout, &bad).unwrap_err();
+        let err = import_wireguard_config_with_running(&layout, &bad, false).unwrap_err();
         assert!(err.contains("PrivateKey"), "error was: {err}");
         assert_eq!(fs::read(&saved).unwrap(), saved_before);
         assert_eq!(fs::read(&db).unwrap(), db_before);
@@ -316,11 +331,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
         let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
-        import_wireguard_config(&layout, &source).unwrap();
+        import_wireguard_config_with_running(&layout, &source, false).unwrap();
         let saved = layout.wireguard_conf();
         let bytes = fs::read(&saved).unwrap();
         assert!(!bytes.is_empty());
-        let outcome = import_wireguard_config(&layout, &saved).unwrap();
+        let outcome = import_wireguard_config_with_running(&layout, &saved, false).unwrap();
         assert_eq!(outcome.wg.endpoint_port, 51820);
         assert_eq!(fs::read(&saved).unwrap(), bytes);
     }
@@ -339,7 +354,7 @@ mod tests {
         conn.execute("CREATE TABLE other (id INTEGER)", []).unwrap();
         drop(conn);
         let source = write_conf(&tmp, "new.conf", &valid_conf_text().replace("test-private-key", "new-private-key"));
-        let err = import_wireguard_config(&layout, &source).unwrap_err();
+        let err = import_wireguard_config_with_running(&layout, &source, false).unwrap_err();
         assert!(err.contains("Reset to defaults"), "error was: {err}");
         assert_eq!(fs::read(&saved).unwrap(), before);
     }
@@ -349,12 +364,12 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
         let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
-        import_wireguard_config(&layout, &source).unwrap();
+        import_wireguard_config_with_running(&layout, &source, false).unwrap();
         let db = crate::linux::portable_throne_db_path(&layout);
         seed_custom(&db);
         assert_eq!(custom_rule_count(&db), 1);
 
-        let backup = reset_to_defaults(&layout).unwrap();
+        let backup = reset_to_defaults_with_running(&layout, false).unwrap();
         assert!(backup.is_some());
         assert_eq!(custom_rule_count(&db), 0);
         assert!(crate::throne_db::is_configured(&db));
