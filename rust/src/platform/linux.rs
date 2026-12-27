@@ -429,6 +429,14 @@ pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {
     false
 }
 
+pub fn ensure_firewall_allow(_rule_name: &str, _exe_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn wireguard_firewall_executable() -> Option<PathBuf> {
+    None
+}
+
 pub fn prepare_throne_start(_layout: &Layout) -> Result<(), String> {
     Ok(())
 }

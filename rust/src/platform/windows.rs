@@ -2,7 +2,8 @@
 
 use super::windows_parse::{
     app_name_from_path as parse_app_name_from_path, collect_running_processes,
-    parse_cim_processes, select_throne_processes, WinProcessInfo,
+    firewall_allow_rule_script, parse_cim_processes, select_llg_extra_core_processes,
+    select_throne_processes, WinProcessInfo,
 };
 use super::RunningProcess;
 use crate::assets::{self, Layout};
@@ -84,7 +85,7 @@ fn query_processes(script: &str) -> Result<Vec<WinProcessInfo>, String> {
 
 fn query_throne_processes() -> Result<Vec<WinProcessInfo>, String> {
     query_processes(
-        "Get-CimInstance Win32_Process -Filter \"Name='Throne.exe' OR Name='ThroneCore.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress",
+        "Get-CimInstance Win32_Process -Filter \"Name='Throne.exe' OR Name='ThroneCore.exe' OR Name='llg.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress",
     )
 }
 
@@ -126,12 +127,17 @@ pub fn stop_throne_for_layout(layout: &Layout) -> Result<(), String> {
     let processes = query_throne_processes()
         .map_err(|err| format!("failed to check Throne processes: {err}"))?;
     let (gui_pids, core_pids) = select_throne_processes(&processes, &data_dir);
+    let extra_pids = select_llg_extra_core_processes(&processes, &layout.self_exe);
     let tunnel_present = query_tunnel_present()
         .map_err(|err| format!("failed to check llg-wg tunnel service: {err}"))?;
-    if gui_pids.is_empty() && core_pids.is_empty() && !tunnel_present {
+    if gui_pids.is_empty()
+        && core_pids.is_empty()
+        && extra_pids.is_empty()
+        && !tunnel_present
+    {
         return Err("Throne is not running.".to_string());
     }
-    if !gui_pids.is_empty() || !core_pids.is_empty() {
+    if !gui_pids.is_empty() || !core_pids.is_empty() || !extra_pids.is_empty() {
         if !gui_pids.is_empty() {
             let gui_list = gui_pids
                 .iter()
@@ -152,6 +158,10 @@ while ((Get-Date) -lt $deadline) {{ $left = @($gui | Where-Object {{ Get-Process
         let (left_gui, left_core) = select_throne_processes(&remaining, &data_dir);
         let mut left_pids = left_gui;
         left_pids.extend(left_core);
+        left_pids.extend(select_llg_extra_core_processes(
+            &remaining,
+            &layout.self_exe,
+        ));
         left_pids.sort_unstable();
         left_pids.dedup();
         if !left_pids.is_empty() {
@@ -162,7 +172,7 @@ while ((Get-Date) -lt $deadline) {{ $left = @($gui | Where-Object {{ Get-Process
                 .join(",");
             let script = format!(
                 "$pids = @({pid_list}); \
-foreach ($procId in $pids) {{ try {{ $p = Get-Process -Id $procId -ErrorAction Stop; if ($p.ProcessName -in @('Throne','ThroneCore')) {{ Stop-Process -Id $procId -Force -ErrorAction Stop }} }} catch {{}} }}; \
+foreach ($procId in $pids) {{ try {{ $p = Get-Process -Id $procId -ErrorAction Stop; if ($p.ProcessName -in @('Throne','ThroneCore','llg')) {{ Stop-Process -Id $procId -Force -ErrorAction Stop }} }} catch {{}} }}; \
 Start-Sleep -Milliseconds 500"
             );
             crate::win::run_powershell(&script)
@@ -171,7 +181,8 @@ Start-Sleep -Milliseconds 500"
         let after = query_throne_processes()
             .map_err(|err| format!("failed to verify Throne stopped: {err}"))?;
         let (still_gui, still_core) = select_throne_processes(&after, &data_dir);
-        if !still_gui.is_empty() || !still_core.is_empty() {
+        let still_extra = select_llg_extra_core_processes(&after, &layout.self_exe);
+        if !still_gui.is_empty() || !still_core.is_empty() || !still_extra.is_empty() {
             return Err("Could not stop Throne. Close it manually and try again.".to_string());
         }
     }
@@ -188,6 +199,24 @@ if (Get-Service -Name 'WireGuardTunnel$llg-wg' -ErrorAction SilentlyContinue) { 
             .map_err(|err| format!("failed to stop llg-wg tunnel service: {err}"))?;
     }
     Ok(())
+}
+
+pub fn ensure_firewall_allow(rule_name: &str, exe_path: &Path) -> Result<(), String> {
+    let exe = exe_path.to_string_lossy();
+    crate::win::run_powershell_with_env(
+        firewall_allow_rule_script(),
+        &[
+            ("LLG_FIREWALL_RULE_NAME", rule_name),
+            ("LLG_FIREWALL_EXE", exe.as_ref()),
+        ],
+    )
+    .map(|_| ())
+    .map_err(|err| format!("failed to add Windows Firewall rule '{rule_name}': {err}"))
+}
+
+pub fn wireguard_firewall_executable() -> Option<PathBuf> {
+    let path = PathBuf::from(r"C:\Program Files\WireGuard\wireguard.exe");
+    path.is_file().then_some(path)
 }
 
 pub fn prepare_throne_start(layout: &Layout) -> Result<(), String> {

@@ -634,6 +634,13 @@ pub(crate) mod win {
     }
 
     pub(crate) fn run_powershell(script: &str) -> Result<String, String> {
+        run_powershell_with_env(script, &[])
+    }
+
+    pub(crate) fn run_powershell_with_env(
+        script: &str,
+        envs: &[(&str, &str)],
+    ) -> Result<String, String> {
         let wrapped = crate::platform::wrap_powershell_script(script);
         let mut cmd = Command::new("powershell.exe");
         cmd.args([
@@ -644,6 +651,9 @@ pub(crate) mod win {
             "-Command",
             &wrapped,
         ]);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

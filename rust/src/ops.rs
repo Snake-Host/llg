@@ -153,6 +153,38 @@ pub(crate) fn reset_to_defaults_with_running(
     Ok(backup)
 }
 
+fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
+    let mut targets: Vec<(String, PathBuf)> = Vec::new();
+    for (component_name, component) in &manifest.components {
+        if !deps::is_ready(layout, component_name, component) {
+            continue;
+        }
+        for rel in &component.paths {
+            if !rel.to_ascii_lowercase().ends_with(".exe") {
+                continue;
+            }
+            let exe = deps::component_exe(layout, component_name, rel).ok_or_else(|| {
+                format!("missing {component_name} executable {rel}; run setup first")
+            })?;
+            let file_name = Path::new(rel)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(rel);
+            targets.push((
+                format!("LLG {component_name} ({file_name})"),
+                exe,
+            ));
+        }
+    }
+    if let Some(wireguard) = platform::wireguard_firewall_executable() {
+        targets.push(("LLG wireguard (wireguard.exe)".to_string(), wireguard));
+    }
+    for (rule_name, exe) in targets {
+        platform::ensure_firewall_allow(&rule_name, &exe)?;
+    }
+    Ok(())
+}
+
 pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
     for (name, component) in &manifest.components {
         if !deps::is_ready(layout, name, component) {
@@ -162,6 +194,7 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
             );
         }
     }
+    ensure_component_firewall_rules(layout, manifest)?;
     let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
         migrate_legacy_db_and_repair(layout, false)?;
@@ -201,7 +234,8 @@ pub fn ensure_deps_installed(
     on_event: &mut dyn FnMut(deps::InstallEvent),
 ) -> Result<(), String> {
     let names: Vec<&str> = manifest.components.keys().map(String::as_str).collect();
-    deps::ensure_installed(layout, manifest, &names, on_event)
+    deps::ensure_installed(layout, manifest, &names, on_event)?;
+    ensure_component_firewall_rules(layout, manifest)
 }
 
 pub fn update_dependencies(
@@ -209,7 +243,9 @@ pub fn update_dependencies(
     manifest: &Manifest,
     on_event: &mut dyn FnMut(deps::InstallEvent),
 ) -> Result<Vec<String>, String> {
-    deps::update_installed(layout, manifest, on_event)
+    let changed = deps::update_installed(layout, manifest, on_event)?;
+    ensure_component_firewall_rules(layout, manifest)?;
+    Ok(changed)
 }
 
 pub fn config_summary(layout: &Layout) -> Option<WgConfig> {

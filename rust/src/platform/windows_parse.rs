@@ -210,6 +210,57 @@ pub fn select_throne_processes(
     (gui_pids, core_pids)
 }
 
+fn is_tier_arg(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    value.len() == 2
+        && (bytes[0] == b'C' || bytes[0] == b'T')
+        && (b'0'..=b'7').contains(&bytes[1])
+}
+
+pub fn is_extra_core_command_line(command_line: &str) -> bool {
+    let args = split_windows_command_line(command_line);
+    let Some(first) = args.get(1) else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("extra-core") || is_tier_arg(first)
+}
+
+pub fn select_llg_extra_core_processes(
+    processes: &[WinProcessInfo],
+    self_exe: &Path,
+) -> Vec<u32> {
+    let target = normalize_win_path(&self_exe.to_string_lossy());
+    let mut pids: Vec<u32> = processes
+        .iter()
+        .filter(|process| process.name.eq_ignore_ascii_case("llg.exe"))
+        .filter(|process| {
+            if let Some(command_line) = &process.command_line {
+                let args = split_windows_command_line(command_line);
+                let executable = args.first().map(|arg| normalize_win_path(arg));
+                if executable.as_deref() == Some(target.as_str())
+                    && is_extra_core_command_line(command_line)
+                {
+                    return true;
+                }
+            }
+            process
+                .path
+                .as_deref()
+                .map(|path| normalize_win_path(path) == target)
+                .unwrap_or(false)
+                && process
+                    .command_line
+                    .as_deref()
+                    .map(is_extra_core_command_line)
+                    .unwrap_or(false)
+        })
+        .map(|process| process.pid)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
 pub fn collect_running_processes(
     processes: &[WinProcessInfo],
     system_root: &Path,
@@ -277,6 +328,17 @@ pub fn strip_windows_verbatim_prefix(path: &str) -> String {
     } else {
         path.to_string()
     }
+}
+
+pub fn firewall_allow_rule_script() -> &'static str {
+    r#"$ErrorActionPreference = 'Stop'
+$name = $env:LLG_FIREWALL_RULE_NAME
+$exe = $env:LLG_FIREWALL_EXE
+if ([string]::IsNullOrWhiteSpace($name)) { throw 'LLG firewall rule name is empty.' }
+if (-not (Test-Path -LiteralPath $exe)) { throw "Firewall target executable not found: $exe" }
+Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule -Confirm:$false -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Profile Any -Enabled True -Confirm:$false -ErrorAction Stop | Out-Null
+"#
 }
 
 pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
@@ -558,6 +620,77 @@ mod tests {
         assert!(validate_lan_ipv4("127.0.0.1").is_err());
         assert!(validate_lan_ipv4("not-an-ip").is_err());
         assert!(validate_lan_ipv4("192.168.1.999").is_err());
+    }
+
+    #[test]
+    fn selects_only_llg_extra_core_processes_for_matching_exe() {
+        let self_exe = Path::new(r"C:\Users\u\AppData\Local\LLG\llg.exe");
+        let processes = vec![
+            WinProcessInfo {
+                pid: 10,
+                parent_pid: 1,
+                name: "llg.exe".to_string(),
+                path: Some(r"C:\Users\u\AppData\Local\LLG\llg.exe".to_string()),
+                command_line: Some(
+                    r#""C:\Users\u\AppData\Local\LLG\llg.exe" C3 T5"#.to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 11,
+                parent_pid: 1,
+                name: "llg.exe".to_string(),
+                path: Some(r"C:\Users\u\AppData\Local\LLG\llg.exe".to_string()),
+                command_line: Some(
+                    r#""C:\Users\u\AppData\Local\LLG\llg.exe""#.to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 12,
+                parent_pid: 1,
+                name: "llg.exe".to_string(),
+                path: Some(r"C:\Users\u\AppData\Local\LLG2\llg.exe".to_string()),
+                command_line: Some(
+                    r#""C:\Users\u\AppData\Local\LLG2\llg.exe" C3 T5"#.to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 13,
+                parent_pid: 1,
+                name: "llg.exe".to_string(),
+                path: None,
+                command_line: Some(
+                    r#""C:\Users\u\AppData\Local\LLG\llg.exe" extra-core C0 T1"#.to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 14,
+                parent_pid: 1,
+                name: "llg-windows-x86_64.exe".to_string(),
+                path: Some(r"C:\Users\u\AppData\Local\LLG\llg.exe".to_string()),
+                command_line: Some(
+                    r#""C:\Users\u\AppData\Local\LLG\llg-windows-x86_64.exe" C3 T5"#.to_string(),
+                ),
+            },
+        ];
+        assert_eq!(select_llg_extra_core_processes(&processes, self_exe), vec![10, 13]);
+        assert!(is_extra_core_command_line(r#""C:\x\llg.exe" T5"#));
+        assert!(!is_extra_core_command_line(r#""C:\x\llg.exe" --help"#));
+    }
+
+    #[test]
+    fn firewall_script_is_program_scoped_and_idempotent() {
+        let script = firewall_allow_rule_script();
+        assert!(script.contains("$env:LLG_FIREWALL_RULE_NAME"));
+        assert!(script.contains("$env:LLG_FIREWALL_EXE"));
+        assert!(script.contains("Remove-NetFirewallRule"));
+        assert!(script.contains("New-NetFirewallRule"));
+        assert!(script.contains("-Direction Inbound"));
+        assert!(script.contains("-Action Allow"));
+        assert!(script.contains("-Program $exe"));
+        assert!(script.contains("-Profile Any"));
+        assert!(script.contains("-Confirm:$false"));
+        assert!(!script.contains("netsh"));
+        assert!(!script.contains("advfirewall set"));
     }
 
 }
