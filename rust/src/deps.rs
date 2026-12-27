@@ -16,6 +16,8 @@ pub enum InstallEvent {
     Started { component: String },
     Downloading { component: String, downloaded: u64, total: Option<u64> },
     Verifying { component: String },
+    #[allow(dead_code)]
+    Installing { component: String },
     Extracting { component: String },
     Done { component: String },
 }
@@ -97,7 +99,39 @@ pub fn component_primary_exe(
         .find(|path| path.is_file())
 }
 
+pub fn msi_install_args(msi_path: &Path) -> Vec<String> {
+    vec![
+        "/i".to_string(),
+        msi_path.to_string_lossy().to_string(),
+        "/qn".to_string(),
+        "/norestart".to_string(),
+    ]
+}
+
+pub fn msi_exit_code_success(code: i32) -> bool {
+    matches!(code, 0 | 3010)
+}
+
+pub fn msi_component_ready(name: &str, program_files: &Path) -> bool {
+    name == "wireguard"
+        && program_files
+            .join("WireGuard")
+            .join("wireguard.exe")
+            .is_file()
+}
+
 pub fn is_ready(layout: &Layout, name: &str, component: &Component) -> bool {
+    if component.archive == ArchiveKind::Msi {
+        #[cfg(target_os = "windows")]
+        {
+            return msi_component_ready(name, Path::new(r"C:\Program Files"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (layout, name, component);
+            return false;
+        }
+    }
     if installed_version(layout, name).as_deref() != Some(component.version.as_str()) {
         return false;
     }
@@ -352,6 +386,65 @@ fn default_fetch_url(
     Ok(())
 }
 
+#[allow(dead_code)]
+fn record_installed_state(
+    layout: &Layout,
+    name: &str,
+    version: &str,
+) -> Result<(), String> {
+    let mut state = read_state(layout);
+    state.schema = 1;
+    state.components.insert(name.to_string(), version.to_string());
+    write_state(layout, &state)
+}
+
+#[cfg(target_os = "windows")]
+fn install_msi_archive(
+    layout: &Layout,
+    name: &str,
+    component: &Component,
+    archive_path: &Path,
+    on_event: &mut dyn FnMut(InstallEvent),
+) -> Result<PathBuf, String> {
+    on_event(InstallEvent::Installing {
+        component: name.to_string(),
+    });
+    let output = std::process::Command::new("msiexec.exe")
+        .args(msi_install_args(archive_path))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|err| format!("failed to run msiexec.exe for {name}: {err}"))?;
+    let code = output.status.code().ok_or_else(|| {
+        format!("msiexec.exe for {name} was terminated before completing")
+    })?;
+    if !msi_exit_code_success(code) {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("installing {name} failed (msiexec exit code {code})")
+        } else {
+            format!("installing {name} failed (msiexec exit code {code}): {stderr}")
+        });
+    }
+    let dest = component_dir(layout, name, &component.version);
+    fs::create_dir_all(&dest)
+        .map_err(|err| format!("failed to create {}: {}", dest.display(), err))?;
+    record_installed_state(layout, name, &component.version)?;
+    Ok(dest)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_msi_archive(
+    _layout: &Layout,
+    _name: &str,
+    _component: &Component,
+    _archive_path: &Path,
+    _on_event: &mut dyn FnMut(InstallEvent),
+) -> Result<PathBuf, String> {
+    Err("MSI components can only be installed on Windows".to_string())
+}
+
 pub fn install_from_archive(
     layout: &Layout,
     name: &str,
@@ -367,6 +460,14 @@ pub fn install_from_archive(
     });
     verify_sha256(archive_path, &component.sha256)
         .map_err(|err| format!("component {name}: {err}"))?;
+
+    if component.archive == ArchiveKind::Msi {
+        let dest = install_msi_archive(layout, name, component, archive_path, on_event)?;
+        on_event(InstallEvent::Done {
+            component: name.to_string(),
+        });
+        return Ok(dest);
+    }
 
     let root = deps_root(layout);
     let name_dir = root.join(name);
@@ -934,4 +1035,53 @@ mod tests {
         assert!(component_dir(&layout, "a", "1.0").exists());
         assert!(component_dir(&layout, "b", "2.0").exists());
     }
+    #[test]
+    fn msi_install_args_and_exit_codes() {
+        let args = msi_install_args(Path::new("/tmp/wg.msi"));
+        assert_eq!(args, vec!["/i", "/tmp/wg.msi", "/qn", "/norestart"]);
+        assert!(msi_exit_code_success(0));
+        assert!(msi_exit_code_success(3010));
+        assert!(!msi_exit_code_success(1));
+        assert!(!msi_exit_code_success(1603));
+    }
+
+    #[test]
+    fn msi_component_ready_checks_program_files() {
+        let tmp = TempDir::new().unwrap();
+        assert!(!msi_component_ready("wireguard", tmp.path()));
+        let dir = tmp.path().join("WireGuard");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("wireguard.exe"), b"exe").unwrap();
+        assert!(msi_component_ready("wireguard", tmp.path()));
+        assert!(!msi_component_ready("throne", tmp.path()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn msi_install_rejected_on_non_windows() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let bytes = b"dummy msi".to_vec();
+        let archive = tmp.path().join("wg.msi");
+        fs::write(&archive, &bytes).unwrap();
+        let component = Component {
+            version: "1.1.1".to_string(),
+            urls: vec!["https://example.invalid/wg.msi".to_string()],
+            sha256: hex_sha256(&bytes),
+            archive: ArchiveKind::Msi,
+            paths: vec![],
+        };
+        let mut events = Vec::new();
+        let err =
+            install_from_archive(&layout, "wireguard", &component, &archive, &mut |event| {
+                events.push(event)
+            })
+            .unwrap_err();
+        assert!(
+            err.contains("only be installed on Windows"),
+            "error was: {err}"
+        );
+        assert_eq!(installed_version(&layout, "wireguard"), None);
+    }
+
 }

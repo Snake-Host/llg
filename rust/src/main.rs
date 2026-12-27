@@ -703,6 +703,9 @@ fn print_install_event(event: deps::InstallEvent, last_pct: &mut Option<u64>) {
         deps::InstallEvent::Verifying { component } => {
             println!("  {component}: verifying checksum...");
         }
+        deps::InstallEvent::Installing { component } => {
+            println!("  {component}: installing...");
+        }
         deps::InstallEvent::Extracting { component } => {
             println!("  {component}: extracting...");
         }

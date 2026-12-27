@@ -430,6 +430,9 @@ fn describe_install_event(event: &deps::InstallEvent) -> String {
         deps::InstallEvent::Verifying { component } => {
             format!("{component}: verifying checksum...")
         }
+        deps::InstallEvent::Installing { component } => {
+            format!("{component}: installing...")
+        }
         deps::InstallEvent::Extracting { component } => {
             format!("{component}: extracting...")
         }
