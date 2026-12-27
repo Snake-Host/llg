@@ -2,7 +2,7 @@
 
 LLG is a portable **WireGuard + UDPspeeder (FEC)** launcher that reduces packet loss for selected games and apps while every other app keeps using your normal internet connection.
 
-It ships a single-file Rust client for Windows and Linux, plus a self-hostable VPS server stack with wg-easy and UDPspeeder.
+It ships a Rust client for Linux and Windows, plus a self-hostable VPS server stack with wg-easy and UDPspeeder.
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE) [![Commercial license available](https://img.shields.io/badge/license-commercial%20available-green.svg)](LICENSE-COMMERCIAL.md)
 
@@ -14,13 +14,22 @@ It ships a single-file Rust client for Windows and Linux, plus a self-hostable V
 - Uses **kernel WireGuard** on Windows and Linux for fast, native crypto.
 - Adds optional **Forward Error Correction (FEC)** with UDPspeeder (`speederv2`) to recover from packet loss without waiting for retransmission.
 - Lets you tune upload (`C0..C7`) and download (`S0..S7`) protection independently.
-- Runs from a single executable: no Python or PowerShell launcher required, though the legacy script bundle is still included.
+- Runs from one downloadable binary — on Linux, the GUI downloads and verifies portable Throne, UDPspeeder, and sing-box into LLG's own folder; no manual Throne install and no terminal needed.
+- No Python or PowerShell launcher required.
 
 ## Quick start
 
 You need your own WireGuard client config named **`wireguard.conf`**. It is not included in the repository.
 
-### Windows
+### Linux (GUI)
+
+1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
+2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**, then **Start Throne**.
+3. In Throne: tick **Tun mode**, pick a **Server T0..T7** tab and a `Cx-Sy` row, then click **Start**.
+
+Step-by-step with screenshots: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
+
+### Windows (current single-file flow)
 
 1. Install [WireGuard for Windows](https://www.wireguard.com/install/) (one time).
 2. Put `llg-windows-x86_64.exe` and `wireguard.conf` in the same folder.
@@ -28,17 +37,7 @@ You need your own WireGuard client config named **`wireguard.conf`**. It is not 
 4. In Throne: tick **Tun mode**, pick a **Server T1** tab and **C0-S1** row, then click **Start**.
 5. Open CS2 or Firefox. Click **Stop** or close Throne to stop LLG.
 
-### Linux
-
-1. Install **Throne 1.4.6** (expected at `/usr/bin/throne` or `/opt/Throne/Throne`).
-2. Put `llg-linux-x86_64` and `wireguard.conf` in the same folder and make the binary executable if needed:
-   ```bash
-   chmod +x llg-linux-x86_64
-   ./llg-linux-x86_64
-   ```
-3. In Throne: tick **Tun mode**, pick a **Server T1** tab and **C0-S1** row, then click **Start**.
-
-For screenshots and step-by-step instructions, see the [Quick Start guide](dist/README.md).
+Details: [Windows client guide](docs/windows-client.md).
 
 ## Choosing a tier
 
@@ -49,39 +48,43 @@ Each profile is named `Cx-Sy`:
 
 Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
 
-Full tables and examples: [UDPspeeder FEC Tiers](https://github.com/Snake-Host/llg/wiki/UDPspeeder-FEC-Tiers).
+Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 
 ## Requirements
 
+- **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage WireGuard/TUN interfaces at runtime. No root needed for setup.
 - **Windows:** Windows 10/11, WireGuard for Windows installed, Administrator rights for the kernel tunnel and TUN mode.
-- **Linux:** x86_64 Linux, Throne 1.4.6 installed, permission to manage WireGuard/TUN interfaces.
-- **Server:** a VPS running the included wg-easy + UDPspeeder Compose stack (or your own compatible server). See [Server Deployment](https://github.com/Snake-Host/llg/wiki/Server-Deployment).
+- **Server:** a VPS running the included wg-easy + UDPspeeder Compose stack (or your own compatible server). See [Server deployment](docs/server-deployment.md).
 - **Client config:** your own `wireguard.conf` with private key, address, peer public key, and endpoint.
 
 ## Documentation
 
-- [Quick Start guide](dist/README.md) — illustrated end-user download and setup instructions.
-- [Wiki](https://github.com/Snake-Host/llg/wiki) — all technical details:
-  - [Architecture and Traffic Flow](https://github.com/Snake-Host/llg/wiki/Architecture-and-Traffic-Flow)
-  - [Client Setup](https://github.com/Snake-Host/llg/wiki/Client-Setup)
-  - [Single Binary Launcher](https://github.com/Snake-Host/llg/wiki/Single-Binary-Launcher)
-  - [UDPspeeder FEC Tiers](https://github.com/Snake-Host/llg/wiki/UDPspeeder-FEC-Tiers)
-  - [Server Deployment](https://github.com/Snake-Host/llg/wiki/Server-Deployment)
-  - [Troubleshooting](https://github.com/Snake-Host/llg/wiki/Troubleshooting)
-  - [Security and Key Rotation](https://github.com/Snake-Host/llg/wiki/Security-and-Key-Rotation)
-  - [Building and Releasing](https://github.com/Snake-Host/llg/wiki/Building-and-Releasing)
-  - [License and Third-Party Notices](https://github.com/Snake-Host/llg/wiki/License-and-Third-Party-Notices)
+Everything lives in markdown under [`docs/`](docs/):
+
+- [Why LLG exists](docs/story.md) — the origin story (Oran, Algeria evenings, CS2/EFT/PUBG packet loss)
+- [Quick start](docs/quick-start.md) — setup for Linux GUI and Windows
+- [How LLG works](docs/how-it-works.md) — traffic flow and why FEC helps
+- [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `S0..S7` tables and guidance
+- [Linux client guide](docs/linux-client.md) — files, in-place updates, dependency updates, reset, CLI
+- [Windows client guide](docs/windows-client.md) — current embedded single-file flow
+- [Server deployment](docs/server-deployment.md) — VPS Compose stack (wg-easy + UDPspeeder)
+- [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues
+- [Security and key rotation](docs/security.md) — secrets, permissions, verified downloads
+- [Building and releasing](docs/building.md) — local builds, tests, runtime manifest, release CI
 
 ## Repository layout
 
 ```text
 llg/
-  rust/            Single-file Rust launcher, setup, and Extra Core logic
-  client/          Windows/Linux payloads, legacy scripts, and scrubbed template DB
-  server/          Example VPS Compose stack (wg-easy + UDPspeeder)
-  dist/            End-user guide and release images (built binaries are release assets)
-  licenses/        Third-party license texts
-  VERSIONS.txt     SHA-256 hashes of bundled payloads
+  rust/                          Rust client (Linux GUI + CLI, Windows single-file flow)
+  client/runtime-manifest.json   Pinned Linux runtime dependency manifest
+  client/config/                 Scrubbed Throne template DB and dummy socks config
+  client/windows/                Windows embedded payloads
+  server/                        Example VPS Compose stack (wg-easy + UDPspeeder)
+  docs/                          Markdown documentation (linked above)
+  dist/                          Release quick-start README and images
+  licenses/                      Third-party license texts
+  VERSIONS.txt                   SHA-256 hashes of bundled payloads
 ```
 
 ## Contributing
@@ -90,7 +93,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and th
 
 ## Security
 
-Never commit your own `wireguard.conf`, `endpoint.json`, `llg-wg.conf`, Throne runtime databases, or server WireGuard state. They contain private keys and credentials. The template database in this repository is scrubbed and contains no real keys. See [Security and Key Rotation](https://github.com/Snake-Host/llg/wiki/Security-and-Key-Rotation).
+Never commit your own `wireguard.conf`, `endpoint.json`, `llg-wg.conf`, Throne runtime databases, or server WireGuard state. They contain private keys and credentials. The template database in this repository is scrubbed and contains no real keys. See [Security and key rotation](docs/security.md).
 
 ## License
 
