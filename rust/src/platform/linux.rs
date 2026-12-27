@@ -210,27 +210,82 @@ fn prereq_guidance_from(tun_exists: bool, has_cap: bool, sing_box_hint: &str) ->
     messages
 }
 
-fn sing_box_path_hint(layout: &Layout) -> String {
+fn singbox_resolved_path(layout: &Layout) -> Option<PathBuf> {
     let version = crate::deps::installed_version(layout, "sing-box").or_else(|| {
         crate::manifest::Manifest::embedded()
             .ok()
             .and_then(|manifest| manifest.components.get("sing-box").map(|c| c.version.clone()))
-    });
-    match version {
-        Some(version) => {
-            let path = crate::deps::component_dir(layout, "sing-box", &version).join("sing-box");
-            path.to_string_lossy().to_string()
-        }
-        None => "the installed sing-box binary".to_string(),
+    })?;
+    Some(crate::deps::component_dir(layout, "sing-box", &version).join("sing-box"))
+}
+
+fn sing_box_path_hint(layout: &Layout) -> String {
+    singbox_resolved_path(layout)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|| "the installed sing-box binary".to_string())
+}
+
+fn xattr_has_cap_net_admin(data: &[u8]) -> bool {
+    if data.len() < 4 {
+        return false;
     }
+    let magic = u32::from_le_bytes(data[0..4].try_into().unwrap());
+    let revision = magic & 0xFF00_0000;
+    let required_len = match revision {
+        0x0100_0000 => 12,
+        0x0200_0000 => 20,
+        0x0300_0000 => 24,
+        _ => return false,
+    };
+    if data.len() < required_len || magic & 0x0000_0001 == 0 {
+        return false;
+    }
+    let permitted_low = u32::from_le_bytes(data[4..8].try_into().unwrap());
+    permitted_low & (1 << 12) != 0
+}
+
+fn file_has_cap_net_admin(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let name = CString::new("security.capability").unwrap();
+    let mut buffer = [0u8; 64];
+    let len = unsafe {
+        libc::getxattr(
+            cpath.as_ptr(),
+            name.as_ptr(),
+            buffer.as_mut_ptr() as *mut libc::c_void,
+            buffer.len(),
+        )
+    };
+    if len <= 0 {
+        return false;
+    }
+    xattr_has_cap_net_admin(&buffer[..len as usize])
+}
+
+fn self_has_cap_net_admin() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        return true;
+    }
+    fs::read_to_string("/proc/self/status")
+        .map(|text| cap_net_admin_from_status(&text))
+        .unwrap_or(false)
 }
 
 pub fn prerequisite_guidance(layout: &Layout) -> Vec<String> {
     let tun_exists = Path::new("/dev/net/tun").exists();
-    let has_cap = fs::read_to_string("/proc/self/status")
-        .map(|text| cap_net_admin_from_status(&text))
-        .unwrap_or(false);
-    let hint = sing_box_path_hint(layout);
+    let path = singbox_resolved_path(layout);
+    let has_cap = self_has_cap_net_admin()
+        || path
+            .as_deref()
+            .map(file_has_cap_net_admin)
+            .unwrap_or(false);
+    let hint = path
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|| "the installed sing-box binary".to_string());
     prereq_guidance_from(tun_exists, has_cap, &hint)
 }
 
@@ -315,6 +370,30 @@ mod tests {
             .any(|m| m.contains("CAP_NET_ADMIN") && m.contains("/opt/sing-box")));
         assert!(no_cap.iter().all(|m| !m.contains("sudo llg")));
         assert!(prereq_guidance_from(true, true, "").is_empty());
+    }
+
+    #[test]
+    fn file_capability_xattr_parser_recognizes_cap_net_admin() {
+        let mut v2 = vec![0u8; 20];
+        v2[0..4].copy_from_slice(&(0x0200_0001u32).to_le_bytes());
+        v2[4..8].copy_from_slice(&(1u32 << 12).to_le_bytes());
+        assert!(xattr_has_cap_net_admin(&v2));
+
+        let mut no_effective = v2.clone();
+        no_effective[0..4].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        assert!(!xattr_has_cap_net_admin(&no_effective));
+
+        let mut wrong_cap = v2.clone();
+        wrong_cap[4..8].copy_from_slice(&(1u32 << 10).to_le_bytes());
+        assert!(!xattr_has_cap_net_admin(&wrong_cap));
+
+        let mut rev1 = vec![0u8; 12];
+        rev1[0..4].copy_from_slice(&(0x0100_0001u32).to_le_bytes());
+        rev1[4..8].copy_from_slice(&(1u32 << 12).to_le_bytes());
+        assert!(xattr_has_cap_net_admin(&rev1));
+        assert!(!xattr_has_cap_net_admin(&rev1[..8]));
+        assert!(!xattr_has_cap_net_admin(&[]));
+        assert!(!file_has_cap_net_admin(Path::new("/nonexistent/sing-box")));
     }
 
     #[test]

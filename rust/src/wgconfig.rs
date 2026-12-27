@@ -159,18 +159,6 @@ impl WgConfig {
         self.endpoint_host.clone()
     }
 
-    pub fn choose_doh_resolver(&self) -> String {
-        let mut dns_ip = "1.1.1.1".to_string();
-        if let Some(first) = self.dns.iter().find(|entry| is_ipv4(entry)) {
-            if self.dns.iter().any(|entry| entry == "1.1.1.1") {
-                dns_ip = "1.1.1.1".to_string();
-            } else {
-                dns_ip = first.clone();
-            }
-        }
-        format!("https://{}/dns-query", dns_ip)
-    }
-
     pub fn effective_keepalive_windows(&self) -> u32 {
         if self.keepalive == 0 {
             30

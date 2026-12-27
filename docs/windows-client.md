@@ -66,7 +66,7 @@ The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows chi
 - **Start LLG** loads settings and `wireguard.conf`, generates and validates `sing-box.json` with `sing-box check`, ensures the component firewall rules, starts `speederv2`, prepares/starts the `llg-wg` kernel tunnel service, and starts `sing-box`. Each stage is timed and logged (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`). If any stage fails, previously started components and the tunnel are cleaned up and the error includes the log folder.
 - **Stop LLG** stops `sing-box`, stops and uninstalls the `llg-wg` tunnel service, and stops `speederv2` with bounded waits, verifying process and service identities before acting. Closing the GUI window also stops the engine.
 - On the next start, stale locks/runtime state and recorded/orphaned components from a crashed supervisor are cleaned up safely. An orphaned `llg-wg` service can be removed with **Stop LLG** or `llg stop`.
-- `llg stop` from another elevated terminal uses the runtime state and lock; it never touches another `LLG_HOME`'s processes or tunnel.
+- `llg stop` from another elevated terminal uses the runtime state and lock. Tunnel stop/uninstall verifies the service's registered config path belongs to this `LLG_HOME`; a service registered to another `LLG_HOME` is left untouched and reported as an ownership mismatch.
 
 ## Updating without wiping your settings
 

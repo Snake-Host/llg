@@ -289,11 +289,39 @@ fn read_runtime_state(layout: &Layout) -> Result<Option<RuntimeState>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|err| format!("failed to read {}: {}", path.display(), err))?;
-    let state: RuntimeState = serde_json::from_str(&text)
-        .map_err(|err| format!("invalid {}: {}", path.display(), err))?;
-    Ok(Some(state))
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) => {
+            let safe = logging::redact_text(
+                &format!("failed to read {}: {}", path.display(), err),
+                &[],
+                layout,
+            );
+            tracing::warn!(error = %safe, "ignoring unreadable runtime state");
+            return Ok(None);
+        }
+    };
+    match serde_json::from_str::<RuntimeState>(&text) {
+        Ok(state) => Ok(Some(state)),
+        Err(err) => {
+            let safe = logging::redact_text(
+                &format!("invalid {}: {}", path.display(), err),
+                &[],
+                layout,
+            );
+            tracing::warn!(error = %safe, "ignoring invalid runtime state");
+            Ok(None)
+        }
+    }
+}
+
+fn format_start_failure(base: String, log_dir: &Path, guidance: &[String]) -> String {
+    let mut message = format!("{base} (logs: {})", log_dir.display());
+    for note in guidance {
+        message.push_str("\nNote: ");
+        message.push_str(note);
+    }
+    message
 }
 
 fn write_runtime_state(layout: &Layout, state: &RuntimeState) -> Result<(), String> {
@@ -339,15 +367,52 @@ impl Engine {
             #[cfg(target_os = "windows")]
             job: Mutex::new(None),
         };
-        // Clean stale runtime from a crashed supervisor if present.
-        if let Ok(Some(_)) = read_runtime_state(&engine.layout) {
-            let _ = stop_external(&engine.layout);
+        // Recover from a crashed supervisor: stop recorded children and any
+        // orphaned llg-wg tunnel owned by this LLG_HOME even without runtime state.
+        if let Err(err) = stop_external(&engine.layout) {
+            let safe = logging::redact_text(&err, &[], &engine.layout);
+            tracing::warn!(error = %safe, "startup orphan cleanup failed");
         }
         Ok(engine)
     }
 
+    fn clear_job(&self) {
+        #[cfg(target_os = "windows")]
+        if let Ok(mut stored) = self.job.lock() {
+            *stored = None;
+        }
+    }
+
+    fn take_stale_children(&self, inner: &mut EngineInner) -> Option<Vec<ManagedChild>> {
+        let stale = match inner.running.as_mut() {
+            Some(children) => !children
+                .iter_mut()
+                .any(|child| matches!(child.child.try_wait(), Ok(None))),
+            None => false,
+        };
+        if stale {
+            inner.running.take()
+        } else {
+            None
+        }
+    }
+
+    fn cleanup_stale_children(&self, mut children: Vec<ManagedChild>) {
+        stop_children(&mut children, "sing-box");
+        if let Err(err) = self.backend.stop_tunnel(&self.layout) {
+            let safe = logging::redact_text(&err, &[], &self.layout);
+            tracing::warn!(error = %safe, "failed to stop tunnel for stale engine state");
+        }
+        stop_children(&mut children, "speederv2");
+        let _ = fs::remove_file(&self.runtime_path);
+        self.clear_job();
+    }
+
     pub fn start(&self, manifest: &Manifest) -> Result<StartReport, String> {
         let mut inner = self.inner.lock().map_err(|_| "engine lock poisoned".to_string())?;
+        if let Some(stale) = self.take_stale_children(&mut inner) {
+            self.cleanup_stale_children(stale);
+        }
         if inner.running.is_some() {
             return Err("LLG is already running.".to_string());
         }
@@ -355,7 +420,7 @@ impl Engine {
         let mut speed: Option<(Child, ProcessIdentity)> = None;
         let mut sing: Option<(Child, ProcessIdentity)> = None;
         let mut started_children: Vec<ManagedChild> = Vec::new();
-        let mut tunnel_prepared = false;
+        let mut tunnel_attempted = false;
         #[cfg(target_os = "windows")]
         let job = crate::win::Job::new_kill_on_close()
             .ok_or_else(|| "failed to create Windows Job object for LLG components".to_string())?;
@@ -426,9 +491,9 @@ impl Engine {
                 return Err("failed to assign speederv2 to the Windows Job object".to_string());
             }
             speed = Some((child, identity));
+            tunnel_attempted = true;
             stage("tunnel", &mut stages, || {
                 self.backend.prepare_tunnel(&self.layout)?;
-                tunnel_prepared = true;
                 Ok(())
             })?;
             #[allow(unused_mut)]
@@ -512,8 +577,11 @@ impl Engine {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            if tunnel_prepared && self.backend.stop_tunnel(&self.layout).is_err() {
-                tracing::warn!("failed to clean up tunnel after start failure");
+            if tunnel_attempted {
+                if let Err(tunnel_err) = self.backend.stop_tunnel(&self.layout) {
+                    let safe = logging::redact_text(&tunnel_err, &[], &self.layout);
+                    tracing::warn!(error = %safe, "failed to clean up tunnel after start failure");
+                }
             }
             stop_children(&mut started_children, "speederv2");
             if let Some((mut child, identity)) = speed.take() {
@@ -526,9 +594,18 @@ impl Engine {
             let _ = fs::remove_file(runtime_path(&self.layout));
             let safe = logging::redact_text(&err, &[], &self.layout);
             tracing::error!(error = %safe, "engine start failed");
-            return Err(format!(
-                "{safe} (logs: {})",
-                logging::log_dir(&self.layout).display()
+            #[cfg(target_os = "linux")]
+            let guidance = platform::prerequisite_guidance(&self.layout);
+            #[cfg(not(target_os = "linux"))]
+            let guidance: Vec<String> = Vec::new();
+            for note in &guidance {
+                let safe_note = logging::redact_text(note, &[], &self.layout);
+                tracing::warn!(note = %safe_note, "startup guidance");
+            }
+            return Err(format_start_failure(
+                safe,
+                &logging::log_dir(&self.layout),
+                &guidance,
             ));
         }
         outcome
@@ -536,21 +613,19 @@ impl Engine {
 
     pub fn stop(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().map_err(|_| "engine lock poisoned".to_string())?;
-        let Some(mut children) = inner.running.take() else {
-            let _ = fs::remove_file(runtime_path(&self.layout));
-            return Ok(());
-        };
+        let children = inner.running.take();
+        self.clear_job();
         let mut first_error: Option<String> = None;
-        stop_children(&mut children, "sing-box");
-        if let Err(err) = self.backend.stop_tunnel(&self.layout) {
+        if let Some(mut children) = children {
+            stop_children(&mut children, "sing-box");
+            if let Err(err) = self.backend.stop_tunnel(&self.layout) {
+                first_error = Some(err);
+            }
+            stop_children(&mut children, "speederv2");
+        } else if let Err(err) = self.backend.stop_tunnel(&self.layout) {
             first_error = Some(err);
         }
-        stop_children(&mut children, "speederv2");
-        let _ = fs::remove_file(runtime_path(&self.layout));
-        #[cfg(target_os = "windows")]
-        if let Ok(mut stored) = self.job.lock() {
-            *stored = None;
-        }
+        let _ = fs::remove_file(&self.runtime_path);
         match first_error {
             Some(err) => Err(err),
             None => Ok(()),
@@ -561,15 +636,73 @@ impl Engine {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
         };
-        match inner.running.as_mut() {
-            Some(children) => children.iter_mut().all(|child| {
-                matches!(child.child.try_wait(), Ok(None))
-            }),
-            None => false,
+        if let Some(stale) = self.take_stale_children(&mut inner) {
+            drop(inner);
+            self.cleanup_stale_children(stale);
+            return false;
+        }
+        inner.running.is_some()
+    }
+
+    pub fn health(&self) -> Result<bool, String> {
+        let exited = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return Err("engine lock poisoned".to_string());
+            };
+            let Some(children) = inner.running.as_mut() else {
+                return Ok(false);
+            };
+            let mut exited = None;
+            for child in children.iter_mut() {
+                match child.child.try_wait() {
+                    Ok(Some(status)) => {
+                        exited = Some((child.component, status.to_string()));
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        exited = Some((child.component, format!("status error: {err}")));
+                        break;
+                    }
+                }
+            }
+            exited
+        };
+        let Some((component, status)) = exited else {
+            return Ok(true);
+        };
+        let runtime_present = self.runtime_path.is_file();
+        let cleanup_error = self.stop().err();
+        if let Some(err) = cleanup_error {
+            let safe = logging::redact_text(&err, &[], &self.layout);
+            tracing::warn!(error = %safe, "cleanup after child exit failed");
+        }
+        if runtime_present {
+            tracing::error!(component, status = %status, "component exited unexpectedly");
+            Err(format!(
+                "{component} exited unexpectedly ({status}) (logs: {})",
+                logging::log_dir(&self.layout).display()
+            ))
+        } else {
+            Ok(false)
         }
     }
 
     pub fn status(&self) -> EngineStatus {
+        let stale = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return EngineStatus {
+                    running: false,
+                    supervisor_alive: true,
+                    children_alive: 0,
+                    tunnel_present: false,
+                };
+            };
+            self.take_stale_children(&mut inner)
+        };
+        if let Some(stale) = stale {
+            self.cleanup_stale_children(stale);
+        }
         let children_alive = {
             let Ok(mut inner) = self.inner.lock() else {
                 return EngineStatus {
@@ -579,14 +712,17 @@ impl Engine {
                     tunnel_present: false,
                 };
             };
-            match inner.running.as_mut() {
-                Some(children) => children
-                    .iter_mut()
-                    .map(|child| matches!(child.child.try_wait(), Ok(None)))
-                    .filter(|alive| *alive)
-                    .count(),
-                None => 0,
-            }
+            inner
+                .running
+                .as_mut()
+                .map(|children| {
+                    children
+                        .iter_mut()
+                        .map(|child| matches!(child.child.try_wait(), Ok(None)))
+                        .filter(|alive| *alive)
+                        .count()
+                })
+                .unwrap_or(0)
         };
         let tunnel_present = platform::tunnel_status(&self.layout)
             .map(|status| status.installed || status.running)
@@ -638,7 +774,13 @@ pub fn status_external(layout: &Layout) -> Result<EngineStatus, String> {
 
 pub fn stop_external(layout: &Layout) -> Result<(), String> {
     let mut first_error: Option<String> = None;
-    if let Some(state) = read_runtime_state(layout)? {
+    let state = read_runtime_state(layout)?;
+    if state.is_some() {
+        // Remove runtime state first so a foreground `llg run` supervisor recognizes
+        // this as a requested external stop rather than a child crash.
+        let _ = fs::remove_file(runtime_path(layout));
+    }
+    if let Some(state) = &state {
         for identity in &state.children {
             if platform::process_alive(identity) {
                 if let Err(err) = platform::terminate_process(identity) {
@@ -655,6 +797,9 @@ pub fn stop_external(layout: &Layout) -> Result<(), String> {
         }
     }
     if let Some(err) = first_error {
+        if let Some(state) = &state {
+            let _ = write_runtime_state(layout, state);
+        }
         return Err(err);
     }
     let _ = fs::remove_file(runtime_path(layout));
@@ -710,6 +855,7 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
         fail_singbox: bool,
         exit_singbox_immediately: bool,
+        fail_tunnel: bool,
     }
 
     impl FakeBackend {
@@ -718,6 +864,7 @@ mod tests {
                 calls,
                 fail_singbox: false,
                 exit_singbox_immediately: false,
+                fail_tunnel: false,
             }
         }
         fn failing(calls: Arc<Mutex<Vec<String>>>) -> Self {
@@ -725,6 +872,7 @@ mod tests {
                 calls,
                 fail_singbox: true,
                 exit_singbox_immediately: false,
+                fail_tunnel: false,
             }
         }
         fn exiting_singbox(calls: Arc<Mutex<Vec<String>>>) -> Self {
@@ -732,6 +880,15 @@ mod tests {
                 calls,
                 fail_singbox: false,
                 exit_singbox_immediately: true,
+                fail_tunnel: false,
+            }
+        }
+        fn failing_tunnel(calls: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                calls,
+                fail_singbox: false,
+                exit_singbox_immediately: false,
+                fail_tunnel: true,
             }
         }
         fn record(&self, entry: impl Into<String>) {
@@ -777,7 +934,12 @@ mod tests {
         }
         fn prepare_tunnel(&self, _layout: &crate::assets::Layout) -> Result<(), String> {
             self.record("prepare_tunnel");
-            Ok(())
+            if self.fail_tunnel {
+                // Simulates a failure after the Windows service was partially installed.
+                Err("fake tunnel preparation failure".to_string())
+            } else {
+                Ok(())
+            }
         }
         fn ensure_firewall(&self, _rules: &[(String, std::path::PathBuf)]) -> Result<(), String> {
             self.record("firewall");
@@ -834,6 +996,124 @@ mod tests {
         engine.stop().unwrap();
         assert!(!engine.is_running());
         assert!(!runtime_path(&layout).exists());
+    }
+
+    fn spawned_speed_pid(calls: &Arc<Mutex<Vec<String>>>) -> u32 {
+        let recorded = calls.lock().unwrap().clone();
+        let speed_call = recorded
+            .iter()
+            .find(|call| call.starts_with("spawn_speederv2"))
+            .unwrap();
+        speed_call
+            .rsplit_once("pid=")
+            .and_then(|(_, pid)| pid.parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn tunnel_prepare_failure_still_stops_partially_prepared_tunnel() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(
+            layout.clone(),
+            Arc::new(FakeBackend::failing_tunnel(calls.clone())),
+        )
+        .unwrap();
+        let err = engine.start(&Manifest::embedded().unwrap()).unwrap_err();
+        assert!(err.contains("fake tunnel preparation failure"), "{err}");
+        let pid = spawned_speed_pid(&calls);
+        assert!(platform::process_identity(pid).is_none(), "speederv2 pid {pid} left running");
+        let recorded = calls.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|call| call == "stop_tunnel"),
+            "tunnel cleanup not called: {recorded:?}"
+        );
+        assert!(!runtime_path(&layout).exists());
+    }
+
+    #[test]
+    fn stop_without_children_still_stops_tunnel() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(layout, Arc::new(FakeBackend::new(calls.clone()))).unwrap();
+        engine.stop().unwrap();
+        let recorded = calls.lock().unwrap().clone();
+        assert!(recorded.iter().any(|call| call == "stop_tunnel"), "{recorded:?}");
+    }
+
+    #[test]
+    fn exited_children_are_reconciled_so_gui_can_restart() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(layout.clone(), Arc::new(FakeBackend::new(calls.clone()))).unwrap();
+        engine.start(&Manifest::embedded().unwrap()).unwrap();
+        let runtime: RuntimeState =
+            serde_json::from_str(&fs::read_to_string(runtime_path(&layout)).unwrap()).unwrap();
+        for identity in &runtime.children {
+            platform::terminate_process(identity).unwrap();
+        }
+        assert!(!engine.is_running());
+        let recorded = calls.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|call| call == "stop_tunnel"),
+            "stale child reconciliation did not stop tunnel: {recorded:?}"
+        );
+        let report = engine.start(&Manifest::embedded().unwrap()).unwrap();
+        assert_eq!(report.tier, Tier { client: 0, server: 1 });
+        engine.stop().unwrap();
+    }
+
+    #[test]
+    fn health_reports_late_child_exit_as_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(layout.clone(), Arc::new(FakeBackend::new(calls.clone()))).unwrap();
+        engine.start(&Manifest::embedded().unwrap()).unwrap();
+        let runtime: RuntimeState =
+            serde_json::from_str(&fs::read_to_string(runtime_path(&layout)).unwrap()).unwrap();
+        platform::terminate_process(&runtime.children[0]).unwrap();
+        let err = engine.health().unwrap_err();
+        assert!(err.contains("exited unexpectedly"), "{err}");
+        assert!(!runtime_path(&layout).exists());
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn stop_external_supervisor_health_is_normal_stop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(layout.clone(), Arc::new(FakeBackend::new(calls.clone()))).unwrap();
+        engine.start(&Manifest::embedded().unwrap()).unwrap();
+        stop_external(&layout).unwrap();
+        assert_eq!(engine.health().unwrap(), false);
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn corrupt_runtime_state_does_not_block_status_or_stop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        fs::write(runtime_path(&layout), "{not valid json").unwrap();
+        assert!(status_external(&layout).unwrap().children_alive == 0);
+        stop_external(&layout).unwrap();
+        assert!(!runtime_path(&layout).exists());
+    }
+
+    #[test]
+    fn start_failure_appends_guidance_notes() {
+        let message = format_start_failure(
+            "boom".to_string(),
+            Path::new("/tmp/logs"),
+            &["grant CAP_NET_ADMIN to /opt/sing-box".to_string()],
+        );
+        assert!(message.contains("boom"), "{message}");
+        assert!(message.contains("logs: /tmp/logs"), "{message}");
+        assert!(message.contains("Note: grant CAP_NET_ADMIN to /opt/sing-box"), "{message}");
     }
 
     #[test]

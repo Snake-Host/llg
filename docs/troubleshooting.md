@@ -14,6 +14,7 @@ LLG initializes logging before any setup or engine work so startup failures are 
 - **Export:** in the LLG window click **Export diagnostics...** or **Open logs**; on the CLI run `llg diagnostics export [PATH]`. The zip contains `diagnostics.json` (version, OS/arch, dependency status, tier, app match summary), redacted `logs/*.log`, and optional redacted `runtime.json`. Nothing is uploaded automatically.
 - **Log level:** set `LLG_LOG=error|warn|info|debug|trace` before launching.
 - **Start timings:** each start stage (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`) is logged with `duration_ms` and printed by `llg run`.
+- **Unexpected component exit:** if `sing-box` or `speederv2` exits while `llg run` is supervising, LLG stops the remaining components, cleans up the tunnel/runtime, and exits non-zero with the component name and log path.
 
 Always review a diagnostics zip before sharing it. See [Security](security.md).
 

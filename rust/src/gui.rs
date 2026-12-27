@@ -75,7 +75,7 @@ pub enum ActionOutcome {
     ResetDone,
     AppAdded,
     AppRemoved,
-    TierSet,
+    TierSet(Tier),
     DiagnosticsExported(PathBuf),
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn run_action_inner(
             let mut current = settings::load_settings(layout)?;
             current.tier = tier;
             settings::save_settings(layout, &current)?;
-            Ok(ActionOutcome::TierSet)
+            Ok(ActionOutcome::TierSet(tier))
         }
         Action::ExportDiagnostics(destination) => {
             let current = settings::load_settings(layout)?;
@@ -457,9 +457,9 @@ impl LlgApp {
             }
             ActionOutcome::AppAdded => "Application added.".to_string(),
             ActionOutcome::AppRemoved => "Application removed.".to_string(),
-            ActionOutcome::TierSet => format!(
+            ActionOutcome::TierSet(tier) => format!(
                 "Tier set to C{}-S{}. Start LLG will use it.",
-                self.settings.tier.client, self.settings.tier.server
+                tier.client, tier.server
             ),
             ActionOutcome::DiagnosticsExported(path) => {
                 format!("Diagnostics exported to {}", path.display())
@@ -581,6 +581,12 @@ fn config_hint(has_config: bool) -> Option<&'static str> {
         None
     } else {
         Some("Import a WireGuard config first.")
+    }
+}
+
+impl Drop for LlgApp {
+    fn drop(&mut self) {
+        let _ = self.engine.stop();
     }
 }
 
@@ -1086,12 +1092,15 @@ pub fn run(layout: Layout) -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 720.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let cleanup_layout = layout.clone();
+    let result = eframe::run_native(
         "LossLessGaming",
         options,
         Box::new(move |_cc| Ok(Box::new(LlgApp::new(layout, manifest, engine)))),
     )
-    .map_err(|err| format!("failed to start the LLG window: {err}"))
+    .map_err(|err| format!("failed to start the LLG window: {err}"));
+    let _ = crate::engine::stop_external(&cleanup_layout);
+    result
 }
 
 #[cfg(test)]

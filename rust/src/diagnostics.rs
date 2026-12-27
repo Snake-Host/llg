@@ -75,7 +75,22 @@ pub fn export_diagnostics(
         .map(|app| AppSummary {
             name: app.name.clone(),
             match_kind: app.match_kind,
-            value: logging::redact_text(&app.value, &[], layout),
+            value: match app.match_kind {
+                AppMatch::ProgramName => logging::redact_text(&app.value, &[], layout),
+                AppMatch::ExactPath => {
+                    let trimmed = app.value.trim().trim_end_matches(['/', '\\']);
+                    let basename = trimmed
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if basename.is_empty() || basename.chars().all(|ch| ch == '.') {
+                        "<PATH>".to_string()
+                    } else {
+                        logging::redact_text(basename, &[], layout)
+                    }
+                }
+            },
         })
         .collect();
     let summary = DiagnosticsSummary {
@@ -219,6 +234,68 @@ mod tests {
         }
         assert!(log_text.contains("[REDACTED]"), "{log_text}");
         assert!(log_text.contains("<IP>"), "{log_text}");
+    }
+
+    #[test]
+    fn export_redacts_out_of_home_exact_app_paths_to_basenames() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let mut settings = default_settings();
+        settings.apps = vec![
+            RoutedApp {
+                name: "LinuxGame".to_string(),
+                match_kind: AppMatch::ExactPath,
+                value: "/opt/MyGame/game".to_string(),
+            },
+            RoutedApp {
+                name: "WindowsGame".to_string(),
+                match_kind: AppMatch::ExactPath,
+                value: r"D:\Games\CS2\cs2.exe".to_string(),
+            },
+        ];
+        let manifest = Manifest::embedded().unwrap();
+        let path = export_diagnostics(&layout, &manifest, &settings, None).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut diagnostics_text = String::new();
+        archive
+            .by_name("diagnostics.json")
+            .unwrap()
+            .read_to_string(&mut diagnostics_text)
+            .unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&diagnostics_text).unwrap();
+        assert_eq!(summary["apps"][0]["value"], "game");
+        assert_eq!(summary["apps"][1]["value"], "cs2.exe");
+        assert!(!diagnostics_text.contains("MyGame"), "{diagnostics_text}");
+        assert!(!diagnostics_text.contains("Games"), "{diagnostics_text}");
+    }
+
+    #[test]
+    fn export_redacts_json_escaped_windows_log_paths() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let win_home = tmp.path().join(r"Users\Alice\AppData\Local\LLG");
+        let layout = crate::assets::Layout::new(win_home.clone());
+        let log_dir = crate::logging::log_dir(&layout);
+        fs::create_dir_all(&log_dir).unwrap();
+        let home_text = win_home.to_string_lossy().to_string();
+        let line = serde_json::json!({
+            "message": format!("{home_text}\\logs\\llg.log")
+        })
+        .to_string();
+        fs::write(log_dir.join("llg.log"), line).unwrap();
+        let manifest = Manifest::embedded().unwrap();
+        let path = export_diagnostics(&layout, &manifest, &default_settings(), None).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut log_text = String::new();
+        archive
+            .by_name("logs/llg.log")
+            .unwrap()
+            .read_to_string(&mut log_text)
+            .unwrap();
+        assert!(!log_text.contains("Alice"), "{log_text}");
+        assert!(!log_text.to_ascii_lowercase().contains("users"), "{log_text}");
+        assert!(log_text.contains("<LLG_HOME>"), "{log_text}");
     }
 
     #[test]

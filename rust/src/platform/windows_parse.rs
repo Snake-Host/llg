@@ -2,6 +2,7 @@
 
 use crate::platform::RunningProcess;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WinProcessInfo {
@@ -113,6 +114,64 @@ pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn tokenize_windows_command_line(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    for ch in command.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_token = true;
+            }
+            ' ' | '\t' if !in_quotes => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    tokens
+}
+
+pub fn service_command_matches_config(registered_binary_path: &str, config_path: &Path) -> bool {
+    let desired = normalize_win_path(&config_path.to_string_lossy());
+    if desired.is_empty() {
+        return false;
+    }
+    tokenize_windows_command_line(registered_binary_path)
+        .into_iter()
+        .any(|token| normalize_win_path(&token) == desired)
+}
+
+pub fn retry_with_timeout<T>(
+    timeout: Duration,
+    interval: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    return Err(err);
+                }
+                std::thread::sleep(interval);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +257,55 @@ mod tests {
             Some("firefox.exe".to_string())
         );
         assert_eq!(app_name_from_path(Path::new("C:\\")), None);
+    }
+
+    #[test]
+    fn service_command_matches_only_exact_config_path() {
+        let conf = Path::new(r"C:\Users\Alice\AppData\Local\LLG\client\windows\llg-wg.conf");
+        assert!(service_command_matches_config(
+            r#""C:\Program Files\WireGuard\wireguard.exe" /service "C:\Users\Alice\AppData\Local\LLG\client\windows\llg-wg.conf""#,
+            conf
+        ));
+        assert!(service_command_matches_config(
+            r"C:\Program Files\WireGuard\wireguard.exe /service c:/users/alice/appdata/local/llg/client/windows/llg-wg.conf",
+            conf
+        ));
+        assert!(!service_command_matches_config(
+            r#""C:\Program Files\WireGuard\wireguard.exe" /service "C:\Users\Bob\AppData\Local\LLG\client\windows\llg-wg.conf""#,
+            conf
+        ));
+        assert!(!service_command_matches_config(
+            r#""C:\Program Files\WireGuard\wireguard.exe" /service "C:\Users\Alice\AppData\Local\LLG\client\windows\llg-wg.conf.bak""#,
+            conf
+        ));
+        assert!(!service_command_matches_config("", conf));
+    }
+
+    #[test]
+    fn retry_with_timeout_is_bounded_and_returns_last_error() {
+        let attempts = std::cell::Cell::new(0);
+        let value = retry_with_timeout::<u32>(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || {
+                let next = attempts.get() + 1;
+                attempts.set(next);
+                if next >= 3 {
+                    Ok(next)
+                } else {
+                    Err("not ready".to_string())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(value, 3);
+        let err = retry_with_timeout::<()>(
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            || Err("still not ready".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "still not ready");
     }
 
     #[test]

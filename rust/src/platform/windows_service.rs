@@ -88,13 +88,23 @@ unsafe fn service_running(service: SC_HANDLE) -> Result<bool, String> {
     Ok(status.dwCurrentState == SERVICE_RUNNING)
 }
 
-pub fn status(_layout: &Layout) -> Result<TunnelStatus, String> {
+pub fn status(layout: &Layout) -> Result<TunnelStatus, String> {
     unsafe {
         let Some(service) = open_service(SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)? else {
             return Ok(TunnelStatus::default());
         };
+        let (registered, manual) = service_config(service)?;
+        let owned = registered
+            .as_deref()
+            .map(|path| {
+                super::windows_parse::service_command_matches_config(path, &layout.kernel_wg_conf())
+            })
+            .unwrap_or(false);
+        if !owned {
+            let _ = CloseServiceHandle(service);
+            return Ok(TunnelStatus::default());
+        }
         let running = service_running(service)?;
-        let (_, manual) = service_config(service)?;
         let _ = CloseServiceHandle(service);
         Ok(TunnelStatus {
             installed: true,
@@ -151,13 +161,6 @@ fn run_wireguard(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn normalize_path_for_match(path: &str) -> String {
-    path.trim()
-        .trim_matches('"')
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
-
 fn wait_for_installed(expect_installed: bool, timeout: Duration) -> Result<bool, String> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -200,24 +203,35 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
     let peer = super::windows_network::lan_ipv4()?;
     let conf_path = layout.kernel_wg_conf();
     let kernel_text = wg.render_kernel_config(&peer)?;
-    crate::assets::write_if_changed(&conf_path, kernel_text.as_bytes(), true)?;
-    let desired = normalize_path_for_match(&conf_path.to_string_lossy());
+    let config_changed = crate::assets::write_if_changed(&conf_path, kernel_text.as_bytes(), true)?;
 
-    let should_install = unsafe {
+    let existing = unsafe {
         match open_service(SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)? {
             Some(service) => {
                 let (registered, _) = service_config(service)?;
+                let running = service_running(service)?;
                 let _ = CloseServiceHandle(service);
-                !registered
-                    .map(|path| normalize_path_for_match(&path).contains(&desired))
-                    .unwrap_or(false)
+                Some((registered, running))
             }
-            None => true,
+            None => None,
         }
     };
-    if should_install {
-        let existing = status_internal()?;
-        if existing.installed {
+    if let Some((registered, _)) = &existing {
+        let owned = registered
+            .as_deref()
+            .map(|path| super::windows_parse::service_command_matches_config(path, &conf_path))
+            .unwrap_or(false);
+        if !owned {
+            return Err(format!(
+                "llg-wg tunnel service belongs to a different LLG_HOME ({}). Stop that LLG instance first.",
+                registered.as_deref().unwrap_or("unknown config")
+            ));
+        }
+    }
+
+    let needs_fresh_install = existing.is_none() || config_changed;
+    if needs_fresh_install {
+        if existing.is_some() {
             run_wireguard(&["/uninstalltunnelservice", "llg-wg"])?;
             if !wait_for_installed(false, Duration::from_secs(10))? {
                 return Err("llg-wg tunnel service did not uninstall".to_string());
@@ -256,10 +270,24 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-pub fn stop(_layout: &Layout) -> Result<(), String> {
-    let status = status_internal()?;
-    if !status.installed {
-        return Ok(());
+pub fn stop(layout: &Layout) -> Result<(), String> {
+    let (registered, _) = unsafe {
+        let Some(service) = open_service(SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)? else {
+            return Ok(());
+        };
+        let (registered, manual) = service_config(service)?;
+        let _ = CloseServiceHandle(service);
+        (registered, manual)
+    };
+    let owned = registered
+        .as_deref()
+        .map(|path| super::windows_parse::service_command_matches_config(path, &layout.kernel_wg_conf()))
+        .unwrap_or(false);
+    if !owned {
+        return Err(format!(
+            "llg-wg tunnel service belongs to a different LLG_HOME ({}); leaving it running.",
+            registered.as_deref().unwrap_or("unknown config")
+        ));
     }
     run_wireguard(&["/uninstalltunnelservice", "llg-wg"])?;
     if !wait_for_installed(false, Duration::from_secs(10))? {

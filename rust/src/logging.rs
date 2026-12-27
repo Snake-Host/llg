@@ -178,6 +178,124 @@ fn all_secrets(explicit: &[String]) -> Vec<String> {
     values
 }
 
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let hay = haystack.as_bytes();
+    let ndl = needle.as_bytes();
+    let ndl_lower: Vec<u8> = ndl.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let mut output = String::with_capacity(haystack.len());
+    let mut index = 0usize;
+    while index < hay.len() {
+        if index + ndl.len() <= hay.len()
+            && hay[index..index + ndl.len()]
+                .iter()
+                .map(|b| b.to_ascii_lowercase())
+                .eq(ndl_lower.iter().copied())
+        {
+            output.push_str(replacement);
+            index += ndl.len();
+        } else {
+            let ch = haystack[index..].chars().next().unwrap();
+            output.push(ch);
+            index += ch.len_utf8();
+        }
+    }
+    output
+}
+
+fn is_ipv6_token_char(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || byte == b':' || byte == b'.'
+}
+
+fn parse_ipv6_side(side: &str, allow_ipv4_tail: bool, groups: &mut usize) -> bool {
+    if side.is_empty() {
+        return true;
+    }
+    let tokens: Vec<&str> = side.split(':').collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.is_empty() {
+            return false;
+        }
+        let is_last = index + 1 == tokens.len();
+        if allow_ipv4_tail && is_last && token.contains('.') {
+            if token.parse::<std::net::Ipv4Addr>().is_err() {
+                return false;
+            }
+            *groups += 2;
+        } else if token.len() <= 4 && token.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            *groups += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn looks_like_ipv6(token: &str) -> bool {
+    if !token.contains(':') {
+        return false;
+    }
+    let sides: Vec<&str> = token.split("::").collect();
+    if sides.len() > 2 {
+        return false;
+    }
+    let mut groups = 0usize;
+    if sides.len() == 2 {
+        let left = sides[0];
+        let right = sides[1];
+        if !parse_ipv6_side(right, true, &mut groups) {
+            return false;
+        }
+        if !parse_ipv6_side(left, right.is_empty(), &mut groups) {
+            return false;
+        }
+        groups > 0 && groups < 8
+    } else {
+        parse_ipv6_side(token, true, &mut groups) && groups == 8
+    }
+}
+
+fn mask_ipv6(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'[' {
+            if let Some(close_rel) = input[index + 1..].find(']') {
+                let close = index + 1 + close_rel;
+                let inner = &input[index + 1..close];
+                let candidate = inner.split('%').next().unwrap_or(inner);
+                if looks_like_ipv6(candidate) {
+                    output.push_str("<IP>");
+                    index = close + 1;
+                    continue;
+                }
+            }
+        }
+        if is_ipv6_token_char(bytes[index])
+            && (index == 0 || !is_ipv6_token_char(bytes[index - 1]))
+        {
+            let start = index;
+            while index < bytes.len() && is_ipv6_token_char(bytes[index]) {
+                index += 1;
+            }
+            let token = &input[start..index];
+            if looks_like_ipv6(token) {
+                output.push_str("<IP>");
+            } else {
+                output.push_str(token);
+            }
+            continue;
+        }
+        let ch = input[index..].chars().next().unwrap();
+        output.push(ch);
+        index += ch.len_utf8();
+    }
+    output
+}
+
 fn mask_ipv4(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut output = String::with_capacity(input.len());
@@ -232,29 +350,41 @@ pub fn redact_text(text: &str, secrets: &[String], layout: &Layout) -> String {
             output = output.replace(&secret, "[REDACTED]");
         }
     }
-    let mut paths: Vec<(String, &str)> = Vec::new();
+    let mut raw_paths: Vec<(String, &str)> = Vec::new();
     let llg_home = layout.home.to_string_lossy().to_string();
     if !llg_home.is_empty() {
-        paths.push((llg_home, "<LLG_HOME>"));
+        raw_paths.push((llg_home, "<LLG_HOME>"));
     }
     if let Ok(home) = env::var("HOME") {
         if !home.trim().is_empty() {
-            paths.push((home, "<HOME>"));
+            raw_paths.push((home, "<HOME>"));
         }
     }
     if let Ok(profile) = env::var("USERPROFILE") {
         if !profile.trim().is_empty() {
-            paths.push((profile, "<HOME>"));
+            raw_paths.push((profile, "<HOME>"));
+        }
+    }
+    let mut paths: Vec<(String, &str)> = Vec::new();
+    for (path, replacement) in raw_paths {
+        let variants = [
+            path.clone(),
+            path.replace('\\', "/"),
+            path.replace('\\', "\\\\"),
+            path.replace('/', "\\"),
+        ];
+        for variant in variants {
+            if !variant.is_empty() && !paths.iter().any(|(existing, _)| existing == &variant) {
+                paths.push((variant, replacement));
+            }
         }
     }
     paths.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
     for (path, replacement) in paths {
-        output = output.replace(&path, replacement);
-        if cfg!(windows) {
-            output = output.replace(&path.replace('\\', "/"), replacement);
-        }
+        output = replace_ascii_case_insensitive(&output, &path, replacement);
     }
-    mask_ipv4(&output)
+    let masked = mask_ipv6(&output);
+    mask_ipv4(&masked)
 }
 
 pub struct RedactingWriter {
@@ -422,6 +552,46 @@ mod tests {
             assert!(!redacted.contains(forbidden), "leaked {forbidden}: {redacted}");
         }
         assert!(redacted.contains("sing-box=1.14.11"));
+    }
+
+    #[test]
+    fn redact_masks_ipv6_addresses_without_breaking_timestamps() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let text = "v6=2001:db8::1 bracket=[2001:db8::1]:51820 mapped=::ffff:192.0.2.1 time=2026-12-27T20:44:25.022953Z";
+        let redacted = redact_text(text, &[], &layout);
+        assert!(!redacted.contains("2001:db8"), "{redacted}");
+        assert!(!redacted.contains("192.0.2.1"), "{redacted}");
+        assert!(redacted.contains("<IP>"), "{redacted}");
+        assert!(redacted.contains("20:44:25"), "{redacted}");
+    }
+
+    #[test]
+    fn redact_masks_json_escaped_windows_paths_case_insensitively() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let win_home = tmp.path().join(r"Users\Alice\AppData\Local\LLG");
+        let layout = crate::assets::Layout::new(win_home.clone());
+        let dir = tmp.path().join("logs");
+        let rolling = RollingFile::new(dir.clone(), 4096, 3).unwrap();
+        let file = std::sync::Arc::new(std::sync::Mutex::new(rolling));
+        let mut writer = RedactingWriter::new(file, layout);
+        let home_text = win_home.to_string_lossy().to_string();
+        let line = serde_json::json!({
+            "message": format!(
+                "path {home_text} lower {} slash {}",
+                home_text.to_ascii_lowercase(),
+                home_text.replace('\\', "/")
+            )
+        })
+        .to_string();
+        writer.write_all(line.as_bytes()).unwrap();
+        writer.write_all(b"\n").unwrap();
+        writer.flush().unwrap();
+        let content = fs::read_to_string(dir.join("llg.log")).unwrap();
+        assert!(!content.contains("Alice"), "{content}");
+        assert!(!content.contains("alice"), "{content}");
+        assert!(!content.to_ascii_lowercase().contains("users"), "{content}");
+        assert!(content.contains("<LLG_HOME>"), "{content}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::platform::validate_lan_ipv4;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -106,6 +107,31 @@ pub fn lan_ipv4() -> Result<String, String> {
 }
 
 pub fn ensure_tunnel_route() -> Result<(), String> {
+    let mut attempts = 0u32;
+    let result = super::windows_parse::retry_with_timeout(
+        Duration::from_secs(15),
+        Duration::from_millis(200),
+        || {
+            attempts += 1;
+            match try_ensure_tunnel_route() {
+                Ok(()) => {
+                    tracing::info!(attempts, "llg-wg adapter and route ready");
+                    Ok(())
+                }
+                Err(err) => {
+                    tracing::debug!(attempts, error = %err, "waiting for llg-wg adapter/route");
+                    Err(err)
+                }
+            }
+        },
+    );
+    if let Err(err) = &result {
+        tracing::warn!(attempts, error = %err, "llg-wg adapter/route not ready before timeout");
+    }
+    result
+}
+
+fn try_ensure_tunnel_route() -> Result<(), String> {
     unsafe {
         let bytes = adapter_addresses()?;
         let mut current = bytes.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;

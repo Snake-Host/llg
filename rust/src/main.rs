@@ -126,6 +126,9 @@ fn run_cli() -> Result<(), String> {
     }
 
     let layout = Layout::new(assets::default_home());
+    if command == CliCommand::Status {
+        return print_status(&layout);
+    }
     let log_level = env::var("LLG_LOG")
         .ok()
         .and_then(|value| LogLevel::parse(&value))
@@ -308,6 +311,9 @@ fn setup_cli(layout: &Layout, wg_arg: Option<&std::path::Path>) -> Result<(), St
     println!("Settings: {}", settings::settings_path(layout).display());
     println!("Dependencies: {}", deps::deps_root(layout).display());
     println!("Logs: {}", logging::log_dir(layout).display());
+    for note in platform::prerequisite_guidance(layout) {
+        println!("Note: {note}");
+    }
     println!();
     println!("Next steps:");
     println!("  1. Run `llg` to open the LLG app and click Start LLG, or run `llg run`.");
@@ -335,12 +341,25 @@ fn run_engine_cli(layout: &Layout) -> Result<(), String> {
         flag.store(true, Ordering::SeqCst);
     })
     .map_err(|err| format!("failed to install Ctrl+C handler: {err}"))?;
-    while !stop_flag.load(Ordering::SeqCst) && engine.is_running() {
-        thread::sleep(Duration::from_millis(250));
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            engine.stop()?;
+            println!("LLG stopped.");
+            return Ok(());
+        }
+        match engine.health() {
+            Ok(true) => thread::sleep(Duration::from_millis(250)),
+            Ok(false) => {
+                engine.stop()?;
+                println!("LLG stopped.");
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = engine.stop();
+                return Err(err);
+            }
+        }
     }
-    engine.stop()?;
-    println!("LLG stopped.");
-    Ok(())
 }
 
 fn print_status(layout: &Layout) -> Result<(), String> {
