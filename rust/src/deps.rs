@@ -284,6 +284,9 @@ pub fn extract_archive(archive_path: &Path, kind: ArchiveKind, dest: &Path) -> R
     match kind {
         ArchiveKind::TarGz => extract_tar_gz(archive_path, dest)?,
         ArchiveKind::Zip => extract_zip(archive_path, dest)?,
+        ArchiveKind::Msi => {
+            return Err("MSI components can only be installed on Windows".to_string());
+        }
     }
     flatten_single_top_dir(dest)
 }

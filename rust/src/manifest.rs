@@ -7,8 +7,12 @@ use std::path::{Component as PathComponent, Path};
 use std::time::Duration;
 
 #[allow(dead_code)]
+#[cfg(target_os = "linux")]
 pub const REMOTE_MANIFEST_URL: &str =
     "https://github.com/snake-host/llg/releases/download/runtime/runtime-manifest.json";
+#[cfg(target_os = "windows")]
+pub const REMOTE_MANIFEST_URL: &str =
+    "https://github.com/snake-host/llg/releases/download/runtime/runtime-manifest-windows.json";
 
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
@@ -17,6 +21,7 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub enum ArchiveKind {
     Zip,
     TarGz,
+    Msi,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,7 +85,13 @@ fn validate(raw: Manifest) -> Result<Manifest, String> {
                 component.version
             ));
         }
-        if component.paths.is_empty()
+        if component.archive == ArchiveKind::Msi {
+            if !component.paths.is_empty() {
+                return Err(format!(
+                    "component {name} is an installer and must have empty paths"
+                ));
+            }
+        } else if component.paths.is_empty()
             || component
                 .paths
                 .iter()
@@ -121,7 +132,18 @@ impl Manifest {
     }
 
     pub fn embedded() -> Result<Manifest, String> {
-        Manifest::parse(include_str!("../../client/runtime-manifest.json"))
+        #[cfg(target_os = "linux")]
+        {
+            Manifest::parse(include_str!("../../client/runtime-manifest.json"))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json"))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            Err("unsupported platform".to_string())
+        }
     }
 
     pub fn fetch(url: &str) -> Result<Manifest, String> {
@@ -254,4 +276,48 @@ mod tests {
         let err = Manifest::fetch("http://example.invalid/m.json").unwrap_err();
         assert!(err.to_lowercase().contains("https"), "error was: {err}");
     }
+    #[test]
+    fn parse_accepts_msi_component_with_empty_paths() {
+        let msi = r#"{
+            "schema": 1,
+            "components": {
+                "wireguard": {
+                    "version": "1.1.1",
+                    "urls": ["https://example.invalid/wireguard.msi"],
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "archive": "msi",
+                    "paths": []
+                }
+            }
+        }"#;
+        let manifest = Manifest::parse(msi).unwrap();
+        assert_eq!(manifest.components["wireguard"].archive, ArchiveKind::Msi);
+        assert!(manifest.components["wireguard"].paths.is_empty());
+    }
+
+    #[test]
+    fn parse_rejects_empty_paths_for_archive_components() {
+        let bad_zip = VALID.replace("\"paths\": [\"speederv2\"]", "\"paths\": []");
+        assert!(Manifest::parse(&bad_zip).is_err());
+        let bad_msi = VALID
+            .replace("\"archive\": \"targz\"", "\"archive\": \"msi\"");
+        assert!(Manifest::parse(&bad_msi).is_err());
+    }
+
+    #[test]
+    fn windows_manifest_parses_on_all_hosts() {
+        let manifest =
+            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json")).unwrap();
+        for name in ["throne", "speederv2", "sing-box", "wireguard"] {
+            assert!(manifest.components.contains_key(name), "missing {name}");
+        }
+        assert_eq!(manifest.components["wireguard"].archive, ArchiveKind::Msi);
+        assert!(manifest.components["wireguard"].paths.is_empty());
+        assert_eq!(manifest.components["throne"].sha256.len(), 64);
+        assert!(manifest.components["throne"]
+            .paths
+            .iter()
+            .all(|path| path.ends_with(".exe")));
+    }
+
 }
