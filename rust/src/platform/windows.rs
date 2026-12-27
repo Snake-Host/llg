@@ -104,22 +104,28 @@ fn query_tunnel_present() -> Result<bool, String> {
     }
 }
 
-pub fn throne_running_for_layout(layout: &Layout) -> bool {
-    let Ok(processes) = query_throne_processes() else {
-        // Fail conservatively so a failed process query cannot bypass Throne-closed guards.
-        return true;
-    };
+pub fn throne_running_checked(layout: &Layout) -> Result<bool, String> {
+    let processes = query_throne_processes()?;
     let (gui_pids, core_pids) =
         select_throne_processes(&processes, &portable_data_dir(layout));
-    !gui_pids.is_empty() || !core_pids.is_empty()
+    Ok(!gui_pids.is_empty() || !core_pids.is_empty())
+}
+
+pub fn throne_running_for_layout(layout: &Layout) -> bool {
+    // Fail conservatively so a failed process query cannot bypass Throne-closed guards.
+    throne_running_checked(layout).unwrap_or(true)
 }
 
 pub fn any_throne_running() -> bool {
     crate::win::throne_running()
 }
 
+pub fn tunnel_present_checked(_layout: &Layout) -> Result<bool, String> {
+    query_tunnel_present()
+}
+
 pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {
-    query_tunnel_present().unwrap_or(true)
+    tunnel_present_checked(_layout).unwrap_or(true)
 }
 
 pub fn stop_throne_for_layout(layout: &Layout) -> Result<(), String> {
@@ -234,8 +240,12 @@ pub fn prepare_throne_start(layout: &Layout) -> Result<(), String> {
     assets::write_if_changed(&conf_path, kernel_text.as_bytes(), true)?;
     crate::win::ensure_tunnel(&conf_path)?;
     let script = "$svc = Get-Service -Name 'WireGuardTunnel$llg-wg' -ErrorAction SilentlyContinue; if (-not $svc) { throw 'WireGuard tunnel service llg-wg was not created.' }; Set-Service -Name 'WireGuardTunnel$llg-wg' -StartupType Manual -ErrorAction Stop";
-    crate::win::run_powershell(script)
-        .map_err(|err| format!("failed to configure llg-wg tunnel service: {err}"))?;
+    if let Err(err) = crate::win::run_powershell(script) {
+        let cleanup = r#"$wg = 'C:\Program Files\WireGuard\wireguard.exe'
+if (Test-Path -LiteralPath $wg) { & $wg /uninstalltunnelservice 'llg-wg' 2>&1 | Out-Null }"#;
+        let _ = crate::win::run_powershell(cleanup);
+        return Err(format!("failed to configure llg-wg tunnel service: {err}"));
+    }
     Ok(())
 }
 

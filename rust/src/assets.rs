@@ -177,13 +177,6 @@ fn install_asset(
             .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
         set_mode(&tmp, executable, secret)
             .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-        if path.exists() {
-            // Windows rename cannot replace an existing file atomically.
-            #[cfg(target_os = "windows")]
-            {
-                let _ = fs::remove_file(path);
-            }
-        }
         fs::rename(&tmp, path)
             .map_err(|err| format!("failed to install {}: {}", path.display(), err))?;
     } else {
@@ -194,13 +187,35 @@ fn install_asset(
     Ok(())
 }
 
-pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, String> {
+pub struct StagedWrite {
+    tmp: PathBuf,
+    dest: PathBuf,
+}
+
+impl StagedWrite {
+    pub fn commit(self) -> Result<(), String> {
+        fs::rename(&self.tmp, &self.dest)
+            .map_err(|err| format!("failed to install {}: {}", self.dest.display(), err))
+    }
+}
+
+impl Drop for StagedWrite {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.tmp);
+    }
+}
+
+pub fn stage_write_if_changed(
+    path: &Path,
+    data: &[u8],
+    secret: bool,
+) -> Result<Option<StagedWrite>, String> {
     let changed = match fs::read(path) {
         Ok(current) => current != data,
         Err(_) => true,
     };
     if !changed {
-        return Ok(false);
+        return Ok(None);
     }
     let parent = path
         .parent()
@@ -223,21 +238,26 @@ pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, 
         drop(file);
         set_mode(&tmp, false, secret)
             .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-        if path.exists() {
-            #[cfg(target_os = "windows")]
-            fs::remove_file(path).map_err(|err| {
-                format!("failed to replace {}: {}", path.display(), err)
-            })?;
-        }
-        fs::rename(&tmp, path)
-            .map_err(|err| format!("failed to install {}: {}", path.display(), err))?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+        return Err(result.unwrap_err());
     }
-    result?;
-    Ok(true)
+    Ok(Some(StagedWrite {
+        tmp,
+        dest: path.to_path_buf(),
+    }))
+}
+
+pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, String> {
+    match stage_write_if_changed(path, data, secret)? {
+        Some(staged) => {
+            staged.commit()?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 fn install_self(layout: &Layout) -> Result<(), String> {
@@ -268,7 +288,6 @@ fn install_self(layout: &Layout) -> Result<(), String> {
         .map_err(|err| format!("failed to copy launcher into {}: {}", layout.home.display(), err))?;
     set_file_mode(&tmp, true, false)
         .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-    let _ = fs::remove_file(dest);
     fs::rename(&tmp, dest)
         .map_err(|err| format!("failed to install {}: {}", dest.display(), err))?;
     Ok(())
@@ -316,4 +335,20 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
     }
+
+    #[test]
+    fn staged_write_does_not_replace_until_commit() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config/llg-wg.conf");
+        let staged = stage_write_if_changed(&path, b"new-secret\n", true)
+            .unwrap()
+            .unwrap();
+        assert!(!path.exists());
+        staged.commit().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new-secret\n");
+        assert!(stage_write_if_changed(&path, b"new-secret\n", true)
+            .unwrap()
+            .is_none());
+    }
+
 }

@@ -186,6 +186,7 @@ struct LlgApp {
     progress: Option<String>,
     pending_reset_confirmation: bool,
     last_throne_check: Option<Instant>,
+    state_rx: Option<mpsc::Receiver<(bool, bool)>>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
 }
 
@@ -271,6 +272,7 @@ impl LlgApp {
             progress: None,
             pending_reset_confirmation: false,
             last_throne_check: None,
+            state_rx: None,
             worker_rx: None,
         };
         app.refresh();
@@ -309,20 +311,54 @@ impl LlgApp {
         !self.busy && !self.throne_running && !self.tunnel_present && self.db_configured
     }
 
-    fn sync_throne_state(&mut self) {
-        let now = Instant::now();
-        if !should_poll_throne(self.last_throne_check, now) {
-            return;
-        }
-        self.last_throne_check = Some(now);
-        let running = platform::throne_running_for_layout(&self.layout);
-        let tunnel = platform::tunnel_present_for_layout(&self.layout);
+    fn apply_throne_state(&mut self, running: bool, tunnel: bool) {
         if running != self.throne_running || tunnel != self.tunnel_present {
             self.throne_running = running;
             self.tunnel_present = tunnel;
             if !running && !tunnel {
                 self.refresh();
             }
+        }
+    }
+
+    fn poll_throne_state(&mut self, ctx: &egui::Context) {
+        if self.state_rx.is_none() {
+            if self.busy {
+                return;
+            }
+            let now = Instant::now();
+            if !should_poll_throne(self.last_throne_check, now) {
+                return;
+            }
+            self.last_throne_check = Some(now);
+            let (tx, rx) = mpsc::channel::<(bool, bool)>();
+            let layout = self.layout.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let running = platform::throne_running_for_layout(&layout);
+                let tunnel = platform::tunnel_present_for_layout(&layout);
+                let _ = tx.send((running, tunnel));
+                ctx.request_repaint();
+            });
+            self.state_rx = Some(rx);
+        }
+        let received = match self.state_rx.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(state) => Some(Ok(state)),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(())),
+            },
+            None => None,
+        };
+        match received {
+            Some(Ok((running, tunnel))) => {
+                self.state_rx = None;
+                self.apply_throne_state(running, tunnel);
+            }
+            Some(Err(())) => {
+                self.state_rx = None;
+            }
+            None => {}
         }
     }
 
@@ -587,11 +623,9 @@ fn db_state_hint(db_configured: bool, has_config: bool) -> Option<&'static str> 
 
 impl eframe::App for LlgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll_worker();
-        if !self.busy {
-            self.sync_throne_state();
-        }
         let ctx = ui.ctx().clone();
+        self.poll_worker();
+        self.poll_throne_state(&ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("LossLessGaming");
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");

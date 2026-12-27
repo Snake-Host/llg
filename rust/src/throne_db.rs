@@ -128,17 +128,6 @@ pub fn reset_to_template(
             err
         ));
     }
-    if db_path.exists() {
-        #[cfg(target_os = "windows")]
-        if let Err(err) = fs::remove_file(db_path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!(
-                "failed to replace template database {}: {}",
-                db_path.display(),
-                err
-            ));
-        }
-    }
     if let Err(err) = fs::rename(&tmp, db_path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
@@ -228,11 +217,6 @@ fn write_endpoint_json(
             .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
         assets::set_file_mode(&tmp, false, true)
             .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-        if endpoint_path.exists() {
-            #[cfg(target_os = "windows")]
-            fs::remove_file(endpoint_path)
-                .map_err(|err| format!("failed to replace {}: {}", endpoint_path.display(), err))?;
-        }
         fs::rename(&tmp, endpoint_path)
             .map_err(|err| format!("failed to install {}: {}", endpoint_path.display(), err))
     })();
@@ -398,6 +382,8 @@ pub fn apply_wireguard_windows_with_peer(
     let mut conn = open_valid_db(db_path)?;
     let kernel_text = wg.render_kernel_config(peer_ipv4)?;
     backup_db(db_path)?;
+    let staged_kernel =
+        assets::stage_write_if_changed(kernel_conf_path, kernel_text.as_bytes(), true)?;
     let exe_text = exe_path.to_string_lossy().replace('\\', "/");
     let paths_json = serde_json::to_string(&vec![&exe_text])
         .map_err(|err| format!("failed to serialize extra_core_paths: {err}"))?;
@@ -446,9 +432,11 @@ pub fn apply_wireguard_windows_with_peer(
         )
         .map_err(|err| format!("failed to update setting {key}: {err}. Use Reset to defaults if this database is old or damaged."))?;
     }
-    assets::write_if_changed(kernel_conf_path, kernel_text.as_bytes(), true)?;
     tx.commit()
         .map_err(|err| format!("failed to save Throne database changes: {err}"))?;
+    if let Some(staged) = staged_kernel {
+        staged.commit()?;
+    }
     write_endpoint_json(endpoint_path, vps_addr, wg)
 }
 

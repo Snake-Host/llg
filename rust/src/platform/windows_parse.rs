@@ -284,7 +284,7 @@ pub fn collect_running_processes(
         if normalized.starts_with(&root_prefix) || normalized == root {
             continue;
         }
-        let key = (process.name.clone(), path.clone());
+        let key = (process.name.to_ascii_lowercase(), normalized);
         if seen.insert(key) {
             result.push(RunningProcess {
                 name: process.name.clone(),
@@ -297,6 +297,11 @@ pub fn collect_running_processes(
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
             .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| {
+                a.path
+                    .to_ascii_lowercase()
+                    .cmp(&b.path.to_ascii_lowercase())
+            })
             .then_with(|| a.path.cmp(&b.path))
     });
     result
@@ -488,6 +493,13 @@ mod tests {
                 parent_pid: 0,
                 name: "beta.exe".to_string(),
                 path: Some(r"C:\Users\u\Beta\beta.exe".to_string()),
+                command_line: None,
+            },
+            WinProcessInfo {
+                pid: 7,
+                parent_pid: 0,
+                name: "ALPHA.EXE".to_string(),
+                path: Some(r"c:/program files/alpha/ALPHA.EXE".to_string()),
                 command_line: None,
             },
         ];

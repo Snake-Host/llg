@@ -57,7 +57,7 @@ By default LLG uses `%LOCALAPPDATA%\LLG`. Set `LLG_HOME` to override it.
 ## Updating without wiping your settings
 
 - **Importing a new `wireguard.conf`** validates/applies in place: profile 64 becomes the `direct` `llg-wg` kernel backend, `llg-wg.conf` is regenerated from your config + detected LAN IPv4, Extra Core paths point at `llg.exe`, standard `Cx-Sy` profiles get canonical `"Cx Ty"` args (repairing legacy wrapper args), and bare process names are normalized with `.exe`. Custom routing rules, custom profiles, and other settings are preserved; a timestamped backup is created first.
-- **Check for updates** fetches the Windows runtime manifest and downloads only changed components (every artifact is SHA-256 verified; Wireless MSI verified too).
+- **Check for updates** fetches the Windows runtime manifest and downloads only changed components (every artifact is SHA-256 verified; WireGuard MSI verified too).
 - **Reset to defaults** asks for confirmation, backs up the database, restores the template, and re-applies your saved config so LLG stays usable.
 - **Stop Throne** is available whenever Throne is running **or** the `llg-wg` tunnel service still exists (for example after a crash/reboot); it closes Throne and removes the tunnel service.
 

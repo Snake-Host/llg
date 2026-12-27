@@ -294,6 +294,10 @@ pub fn any_throne_running() -> bool {
     false
 }
 
+pub fn throne_running_checked(layout: &Layout) -> Result<bool, String> {
+    Ok(throne_running_for_data_dir(&portable_data_dir(layout)))
+}
+
 pub fn throne_running_for_layout(layout: &Layout) -> bool {
     throne_running_for_data_dir(&portable_data_dir(layout))
 }
@@ -423,6 +427,11 @@ pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
 
 pub fn running_processes() -> Result<Vec<RunningProcess>, String> {
     Ok(collect_processes_from(Path::new("/proc")))
+}
+
+#[allow(dead_code)]
+pub fn tunnel_present_checked(_layout: &Layout) -> Result<bool, String> {
+    Ok(false)
 }
 
 pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {

@@ -225,7 +225,9 @@ fn setup_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
     }
     parse_wg_config(&source)?;
     let manifest = manifest::Manifest::embedded()?;
-    ops::ensure_throne_closed(platform::throne_running_for_layout(layout))?;
+    let running = platform::throne_running_for_layout(layout);
+    ops::ensure_throne_closed(running)?;
+    ops::ensure_legacy_migration_allowed(layout, running)?;
     let mut last_pct = None;
     ops::ensure_deps_installed(layout, &manifest, &mut |event| {
         print_install_event(event, &mut last_pct);
@@ -310,15 +312,17 @@ fn print_status(layout: &Layout) -> Result<(), String> {
             "missing"
         }
     );
-    println!(
-        "Throne running: {}",
-        if platform::throne_running_for_layout(layout) { "yes" } else { "no" }
-    );
+    match platform::throne_running_checked(layout) {
+        Ok(true) => println!("Throne running: yes"),
+        Ok(false) => println!("Throne running: no"),
+        Err(err) => println!("Throne running: unknown ({err})"),
+    }
     #[cfg(target_os = "windows")]
-    println!(
-        "Tunnel service llg-wg: {}",
-        if platform::tunnel_present_for_layout(layout) { "present" } else { "absent" }
-    );
+    match platform::tunnel_present_checked(layout) {
+        Ok(true) => println!("Tunnel service llg-wg: present"),
+        Ok(false) => println!("Tunnel service llg-wg: absent"),
+        Err(err) => println!("Tunnel service llg-wg: unknown ({err})"),
+    }
     for note in platform::prerequisite_guidance() {
         println!("Note: {note}");
     }
@@ -492,6 +496,7 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
         win::hide_console(&mut speed_cmd);
         win::hide_console(&mut sing_cmd);
         win::Job::new_kill_on_close()
+            .ok_or_else(|| "failed to create Windows Job object for Extra Core".to_string())?
     };
 
     #[cfg(target_os = "linux")]
@@ -512,8 +517,10 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
         .map_err(|err| format!("failed to start speederv2: {err}"))?;
 
     #[cfg(target_os = "windows")]
-    if let Some(job) = &job {
-        let _ = job.assign(&speed);
+    if !job.assign(&speed) {
+        let _ = speed.kill();
+        let _ = speed.wait();
+        return Err("failed to assign speederv2 to the Windows Job object".to_string());
     }
 
     let mut sing = match sing_cmd.spawn() {
@@ -526,8 +533,12 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
     };
 
     #[cfg(target_os = "windows")]
-    if let Some(job) = &job {
-        let _ = job.assign(&sing);
+    if !job.assign(&sing) {
+        let _ = sing.kill();
+        let _ = sing.wait();
+        let _ = speed.kill();
+        let _ = speed.wait();
+        return Err("failed to assign sing-box to the Windows Job object".to_string());
     }
 
     let mut speed_exited = false;

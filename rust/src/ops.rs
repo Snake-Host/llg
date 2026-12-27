@@ -26,6 +26,33 @@ pub fn ensure_throne_closed(running: bool) -> Result<(), String> {
     }
 }
 
+fn legacy_migration_allowed(
+    portable_exists: bool,
+    legacy_exists: bool,
+    throne_running: bool,
+    any_throne_running: bool,
+) -> bool {
+    portable_exists || !legacy_exists || !(throne_running || any_throne_running)
+}
+
+pub(crate) fn ensure_legacy_migration_allowed(
+    layout: &Layout,
+    throne_running: bool,
+) -> Result<(), String> {
+    let portable_exists = platform::portable_throne_db_path(layout).is_file();
+    let legacy_exists = platform::legacy_throne_db_path(layout).is_some();
+    let any_running = if !portable_exists && legacy_exists && !throne_running {
+        platform::any_throne_running()
+    } else {
+        false
+    };
+    if legacy_migration_allowed(portable_exists, legacy_exists, throne_running, any_running) {
+        Ok(())
+    } else {
+        Err("Throne is running. Close it completely, then try again.".to_string())
+    }
+}
+
 fn paths_equal(a: &Path, b: &Path) -> bool {
     let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
@@ -58,11 +85,6 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         drop(file);
         assets::set_file_mode(&tmp, false, true)
             .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-        if path.exists() {
-            #[cfg(target_os = "windows")]
-            fs::remove_file(path)
-                .map_err(|err| format!("failed to replace {}: {}", path.display(), err))?;
-        }
         fs::rename(&tmp, path)
             .map_err(|err| format!("failed to save {}: {}", path.display(), err))?;
         Ok(())
@@ -77,10 +99,14 @@ pub(crate) fn migrate_legacy_db_and_repair(
     layout: &Layout,
     throne_running: bool,
 ) -> Result<bool, String> {
-    if throne_running {
+    if platform::portable_throne_db_path(layout).is_file() {
         return Ok(false);
     }
     let legacy = platform::legacy_throne_db_path(layout);
+    if legacy.is_none() {
+        return Ok(false);
+    }
+    ensure_legacy_migration_allowed(layout, throne_running)?;
     let migrated = platform::migrate_legacy_db(layout, legacy.as_deref())?;
     if migrated {
         let saved = layout.wireguard_conf();
@@ -107,6 +133,7 @@ pub(crate) fn import_wireguard_config_with_running(
         .map_err(|err| format!("cannot read WireGuard config {}: {}", source.display(), err))?;
     let vps_addr = wg.resolve_vps_addr();
     ensure_throne_closed(throne_running)?;
+    ensure_legacy_migration_allowed(layout, throne_running)?;
     assets::ensure_extracted(layout)?;
 
     let db = platform::portable_throne_db_path(layout);
@@ -197,7 +224,7 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
     ensure_component_firewall_rules(layout, manifest)?;
     let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
-        migrate_legacy_db_and_repair(layout, false)?;
+        migrate_legacy_db_and_repair(layout, platform::throne_running_for_layout(layout))?;
     }
     if !throne_db::is_configured(&db) {
         return Err(
@@ -630,6 +657,16 @@ mod tests {
         let layout = test_layout(&tmp);
         let err = stop_throne(&layout).unwrap_err();
         assert!(err.contains("not running"), "error was: {err}");
+    }
+
+
+    #[test]
+    fn legacy_migration_is_blocked_only_while_legacy_throne_runs() {
+        assert!(legacy_migration_allowed(false, true, false, false));
+        assert!(!legacy_migration_allowed(false, true, true, false));
+        assert!(!legacy_migration_allowed(false, true, false, true));
+        assert!(legacy_migration_allowed(true, true, true, true));
+        assert!(legacy_migration_allowed(false, false, true, true));
     }
 
 }
