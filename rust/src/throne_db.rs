@@ -13,22 +13,74 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+fn unique_backup_base(db_path: &Path) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = with_suffix(db_path, &format!(".backup-{stamp}"));
+    if !base.exists() {
+        return base;
+    }
+    for n in 1..1000 {
+        let candidate = with_suffix(db_path, &format!(".backup-{stamp}-{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    with_suffix(
+        db_path,
+        &format!(".backup-{stamp}-{}", std::process::id()),
+    )
+}
+
+fn copy_secret_file(src: &Path, dst: &Path) -> Result<(), String> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("invalid backup path: {}", dst.display()))?;
+    let file_name = dst
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("backup");
+    let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let copy_result = fs::copy(src, &tmp)
+        .map_err(|err| format!("failed to copy {} to {}: {}", src.display(), tmp.display(), err))
+        .and_then(|_| {
+            assets::set_file_mode(&tmp, false, true)
+                .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))
+        })
+        .and_then(|_| {
+            fs::rename(&tmp, dst)
+                .map_err(|err| format!("failed to install {}: {}", dst.display(), err))
+        });
+    if copy_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    copy_result
+}
+
 pub fn backup_db(db_path: &Path) -> Result<Option<PathBuf>, String> {
     if !db_path.is_file() {
         return Ok(None);
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let backup = with_suffix(db_path, &format!(".backup-{stamp}"));
-    fs::copy(db_path, &backup)
+    let backup = unique_backup_base(db_path);
+    copy_secret_file(db_path, &backup)
         .map_err(|err| format!("failed to back up Throne database: {err}"))?;
-    assets::set_file_mode(&backup, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", backup.display(), err))?;
+    let mut created = vec![backup.clone()];
     for suffix in ["-wal", "-shm"] {
         let src = with_suffix(db_path, suffix);
         if src.is_file() {
             let dst = with_suffix(&backup, suffix);
-            let _ = fs::copy(&src, &dst);
-            let _ = assets::set_file_mode(&dst, false, true);
+            if let Err(err) = copy_secret_file(&src, &dst) {
+                for path in &created {
+                    let _ = fs::remove_file(path);
+                }
+                let _ = fs::remove_file(&dst);
+                return Err(format!(
+                    "failed to back up Throne database sidecar {}: {}",
+                    src.display(),
+                    err
+                ));
+            }
+            created.push(dst);
         }
     }
     Ok(Some(backup))
@@ -44,26 +96,45 @@ pub fn reset_to_template(
             template_path.display()
         ));
     }
-    if let Some(parent) = db_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    }
+    let parent = db_path
+        .parent()
+        .ok_or_else(|| format!("invalid Throne database path: {}", db_path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
     let backup = backup_db(db_path)?;
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let stale = with_suffix(db_path, suffix);
         if stale.exists() {
-            let _ = fs::remove_file(&stale);
+            fs::remove_file(&stale).map_err(|err| {
+                format!("failed to remove stale database file {}: {}", stale.display(), err)
+            })?;
         }
     }
-    fs::copy(template_path, db_path).map_err(|err| {
+    let tmp = parent.join(format!(".throne.db.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    fs::copy(template_path, &tmp).map_err(|err| {
         format!(
             "failed to copy template database {}: {}",
             template_path.display(),
             err
         )
     })?;
-    assets::set_file_mode(db_path, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", db_path.display(), err))?;
+    if let Err(err) = assets::set_file_mode(&tmp, false, true) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "failed to set permissions on {}: {}",
+            tmp.display(),
+            err
+        ));
+    }
+    if let Err(err) = fs::rename(&tmp, db_path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "failed to install template database {}: {}",
+            db_path.display(),
+            err
+        ));
+    }
     Ok(backup)
 }
 
@@ -87,13 +158,16 @@ fn validate_expected_db(conn: &Connection) -> Result<(), String> {
     if extra_count < 1 {
         return Err(fail("no Extra Core profiles"));
     }
-    let _: String = conn
+    let settings_table: i64 = conn
         .query_row(
-            "SELECT value FROM settings WHERE key = 'current_group'",
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
             [],
             |row| row.get(0),
         )
-        .map_err(|err| fail(&format!("settings: {err}")))?;
+        .map_err(|err| fail(&format!("settings table: {err}")))?;
+    if settings_table < 1 {
+        return Err(fail("missing settings table"));
+    }
     Ok(())
 }
 
@@ -124,9 +198,6 @@ fn write_endpoint_json(
         .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
     assets::set_file_mode(&tmp, false, true)
         .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-    if endpoint_path.exists() {
-        let _ = fs::remove_file(endpoint_path);
-    }
     fs::rename(&tmp, endpoint_path)
         .map_err(|err| format!("failed to install {}: {}", endpoint_path.display(), err))
 }
@@ -146,6 +217,21 @@ pub fn apply_wireguard(
     }
     let mut conn = Connection::open(db_path)
         .map_err(|err| format!("cannot open Throne database {}: {err}. Use Reset to defaults.", db_path.display()))?;
+    let integrity: Result<String, rusqlite::Error> =
+        conn.query_row("PRAGMA integrity_check", [], |row| row.get(0));
+    match integrity {
+        Ok(value) if value.eq_ignore_ascii_case("ok") => {}
+        Ok(value) => {
+            return Err(format!(
+                "Throne database failed integrity check ({value}); use Reset to defaults."
+            ))
+        }
+        Err(err) => {
+            return Err(format!(
+                "Throne database is unreadable ({err}); use Reset to defaults."
+            ))
+        }
+    }
     validate_expected_db(&conn)?;
     backup_db(db_path)?;
 
@@ -155,7 +241,7 @@ pub fn apply_wireguard(
         "address": "127.0.0.1",
         "port": 3333,
         "public_key": &wg.public_key,
-        "preshared_key": &wg.preshared_key,
+        "pre_shared_key": &wg.preshared_key,
         "persistent_keepalive_interval": wg.keepalive,
     }]))
     .map_err(|err| format!("failed to serialize WireGuard peers: {err}"))?;
@@ -179,12 +265,12 @@ pub fn apply_wireguard(
          ), updated_at = strftime('%s','now') WHERE id = 64",
         params![addresses_json, wg.mtu, wg.private_key, peers_json],
     )
-    .map_err(|err| format!("failed to update WireGuard profile: {err}"))?;
+    .map_err(|err| format!("failed to update WireGuard profile: {err}. Use Reset to defaults if this database is old or damaged."))?;
     tx.execute(
         "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', ?1) WHERE type = 'extracore'",
         params![exe_text],
     )
-    .map_err(|err| format!("failed to update Extra Core profiles: {err}"))?;
+    .map_err(|err| format!("failed to update Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
     for (key, value) in [
         ("current_group", "2".to_string()),
         ("remember_id", "15".to_string()),
@@ -197,7 +283,7 @@ pub fn apply_wireguard(
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )
-        .map_err(|err| format!("failed to update setting {key}: {err}"))?;
+        .map_err(|err| format!("failed to update setting {key}: {err}. Use Reset to defaults if this database is old or damaged."))?;
     }
     tx.commit()
         .map_err(|err| format!("failed to save Throne database changes: {err}"))?;
@@ -349,7 +435,8 @@ mod tests {
         assert_eq!(out["mtu"], 1400);
         assert_eq!(out["address"], serde_json::json!(["10.0.0.2/32"]));
         assert_eq!(out["peers"][0]["public_key"], "peer-public-key");
-        assert_eq!(out["peers"][0]["preshared_key"], "new-psk");
+        assert_eq!(out["peers"][0]["pre_shared_key"], "new-psk");
+        assert!(out["peers"][0].get("preshared_key").is_none());
         assert_eq!(out["peers"][0]["port"], 3333);
         assert_eq!(out["peers"][0]["persistent_keepalive_interval"], 25);
 
@@ -410,7 +497,7 @@ mod tests {
         .unwrap();
         let out = profile64(&db);
         assert_eq!(out["private_key"], "second-private");
-        assert_eq!(out["peers"][0]["preshared_key"], "second-psk");
+        assert_eq!(out["peers"][0]["pre_shared_key"], "second-psk");
         assert_eq!(custom_rule_count(&db), 1);
         let endpoint_value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&endpoint).unwrap()).unwrap();
@@ -459,6 +546,27 @@ mod tests {
     }
 
     #[test]
+    fn apply_rejects_truncated_db() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let bytes = fs::read(&db).unwrap();
+        fs::write(&db, &bytes[..bytes.len() - 16]).unwrap();
+        let before = fs::read(&db).unwrap();
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let err = apply_wireguard(
+            &db,
+            &endpoint,
+            Path::new("/opt/llg/llg"),
+            &fixture_wg("p", "", 1),
+            "203.0.113.9",
+        )
+        .unwrap_err();
+        assert!(err.contains("Reset to defaults"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert!(backup_files(db.parent().unwrap()).is_empty());
+    }
+
+    #[test]
     fn apply_rejects_corrupt_file() {
         let tmp = TempDir::new().unwrap();
         let db = tmp.path().join("throne.db");
@@ -503,8 +611,10 @@ mod tests {
         seed_custom(&db);
         let wal = PathBuf::from(format!("{}-wal", db.display()));
         let shm = PathBuf::from(format!("{}-shm", db.display()));
+        let journal = PathBuf::from(format!("{}-journal", db.display()));
         fs::write(&wal, b"wal").unwrap();
         fs::write(&shm, b"shm").unwrap();
+        fs::write(&journal, b"journal").unwrap();
 
         let backup = reset_to_template(&db, &template_path()).unwrap().unwrap();
         assert!(backup.is_file());
@@ -513,5 +623,6 @@ mod tests {
         assert_eq!(setting(&db, "current_group"), "9");
         assert!(!wal.exists());
         assert!(!shm.exists());
+        assert!(!journal.exists());
     }
 }

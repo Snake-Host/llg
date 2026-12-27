@@ -90,35 +90,59 @@ pub fn migrate_legacy_db(layout: &Layout, legacy_db: Option<&Path>) -> Result<bo
     if !legacy.is_file() {
         return Ok(false);
     }
-    let same = fs::canonicalize(legacy)
-        .ok()
-        .zip(fs::canonicalize(&portable).ok())
-        .map(|(a, b)| a == b)
-        .unwrap_or(false);
-    if same {
-        return Ok(false);
+    let some_parent = portable
+        .parent()
+        .ok_or_else(|| format!("invalid Throne database path: {}", portable.display()))?;
+    fs::create_dir_all(some_parent)
+        .map_err(|err| format!("failed to create {}: {}", some_parent.display(), err))?;
+
+    let pid = std::process::id();
+    let tmp_main = some_parent.join(format!(".throne.db.migrate-{pid}"));
+    let mut tmp_files = vec![tmp_main.clone()];
+    let mut moved_sidecars: Vec<PathBuf> = Vec::new();
+
+    let cleanup = |tmp_files: &[PathBuf], moved_sidecars: &[PathBuf]| {
+        for path in tmp_files.iter().chain(moved_sidecars.iter()) {
+            let _ = fs::remove_file(path);
+        }
+    };
+
+    let copy_secret = |src: &Path, dst: &Path| -> Result<(), String> {
+        fs::copy(src, dst)
+            .map_err(|err| format!("failed to copy {} to {}: {}", src.display(), dst.display(), err))?;
+        assets::set_file_mode(dst, false, true)
+            .map_err(|err| format!("failed to set permissions on {}: {}", dst.display(), err))
+    };
+
+    if let Err(err) = copy_secret(legacy, &tmp_main) {
+        cleanup(&tmp_files, &moved_sidecars);
+        return Err(format!("failed to migrate Throne database: {err}"));
     }
-    if let Some(parent) = portable.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    }
-    fs::copy(legacy, &portable).map_err(|err| {
-        format!(
-            "failed to migrate Throne database {} to {}: {}",
-            legacy.display(),
-            portable.display(),
-            err
-        )
-    })?;
-    assets::set_file_mode(&portable, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", portable.display(), err))?;
     for suffix in ["-wal", "-shm"] {
         let src = with_suffix(legacy, suffix);
-        if src.is_file() {
-            let dst = with_suffix(&portable, suffix);
-            let _ = fs::copy(&src, &dst);
-            let _ = assets::set_file_mode(&dst, false, true);
+        if !src.is_file() {
+            continue;
         }
+        let tmp_side = with_suffix(&portable, &format!("{suffix}.tmp-{pid}"));
+        tmp_files.push(tmp_side.clone());
+        if let Err(err) = copy_secret(&src, &tmp_side) {
+            cleanup(&tmp_files, &moved_sidecars);
+            return Err(format!("failed to migrate Throne database sidecar: {err}"));
+        }
+        let dst = with_suffix(&portable, suffix);
+        if let Err(err) = fs::rename(&tmp_side, &dst) {
+            cleanup(&tmp_files, &moved_sidecars);
+            return Err(format!("failed to install migrated sidecar {}: {}", dst.display(), err));
+        }
+        moved_sidecars.push(dst);
+    }
+    if let Err(err) = fs::rename(&tmp_main, &portable) {
+        cleanup(&tmp_files, &moved_sidecars);
+        return Err(format!(
+            "failed to install migrated Throne database {}: {}",
+            portable.display(),
+            err
+        ));
     }
     Ok(true)
 }

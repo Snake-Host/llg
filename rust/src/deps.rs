@@ -177,6 +177,12 @@ fn flatten_single_top_dir(dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn apply_extracted_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
+    let executable = mode.map(|value| value & 0o111 != 0).unwrap_or(false);
+    assets::set_file_mode(path, executable, false)
+        .map_err(|err| format!("failed to set mode on {}: {}", path.display(), err))
+}
+
 fn extract_tar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {
     let file = File::open(archive_path)
         .map_err(|err| format!("cannot open archive {}: {}", archive_path.display(), err))?;
@@ -205,10 +211,12 @@ fn extract_tar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
             }
+            let mode = entry.header().mode().ok();
             let mut out = File::create(&out_path)
                 .map_err(|err| format!("failed to write {}: {}", out_path.display(), err))?;
             io::copy(&mut entry, &mut out)
                 .map_err(|err| format!("failed to extract {}: {}", out_path.display(), err))?;
+            apply_extracted_mode(&out_path, mode)?;
         } else {
             return Err("archive contains an unsupported entry type".to_string());
         }
@@ -242,10 +250,12 @@ fn extract_zip(archive_path: &Path, dest: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
             }
+            let mode = entry.unix_mode();
             let mut out = File::create(&out_path)
                 .map_err(|err| format!("failed to write {}: {}", out_path.display(), err))?;
             io::copy(&mut entry, &mut out)
                 .map_err(|err| format!("failed to extract {}: {}", out_path.display(), err))?;
+            apply_extracted_mode(&out_path, mode)?;
         }
     }
     Ok(())
@@ -287,6 +297,7 @@ fn default_fetch(
 ) -> Result<(), String> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
+        .https_only(true)
         .build();
     let agent: ureq::Agent = config.into();
     try_download(&component.urls, dest, &mut |url, out_path| {
@@ -355,7 +366,8 @@ pub fn install_from_archive(
         component: name.to_string(),
     });
     let result = (|| -> Result<PathBuf, String> {
-        extract_archive(archive_path, component.archive, &tmp_dir)?;
+        extract_archive(archive_path, component.archive, &tmp_dir)
+            .map_err(|err| format!("component {name}: {err}"))?;
         for rel in &component.paths {
             let path = tmp_dir.join(rel);
             if !path.is_file() {
@@ -700,6 +712,18 @@ mod tests {
                 component: "speederv2".to_string()
             })
         );
+    }
+
+    #[test]
+    fn install_reports_component_name_on_bad_archive() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let bytes = b"not an archive".to_vec();
+        let archive = tmp.path().join("bad.tar.gz");
+        fs::write(&archive, &bytes).unwrap();
+        let comp = component("1.0", ArchiveKind::TarGz, &bytes, "speederv2");
+        let err = install_from_archive(&layout, "speederv2", &comp, &archive, &mut |_| {}).unwrap_err();
+        assert!(err.contains("speederv2"), "error was: {err}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::{Component as PathComponent, Path};
 use std::time::Duration;
 
 #[allow(dead_code)]
@@ -33,6 +34,35 @@ pub struct Manifest {
     pub components: BTreeMap<String, Component>,
 }
 
+fn is_safe_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+'))
+}
+
+fn is_safe_relative_path(value: &str) -> bool {
+    if value.trim().is_empty() {
+        return false;
+    }
+    let path = Path::new(value);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut saw_normal = false;
+    for component in path.components() {
+        match component {
+            PathComponent::Normal(_) => saw_normal = true,
+            _ => return false,
+        }
+    }
+    saw_normal
+}
+
 fn validate(raw: Manifest) -> Result<Manifest, String> {
     if raw.schema != 1 {
         return Err(format!("unsupported manifest schema: {}", raw.schema));
@@ -41,14 +71,24 @@ fn validate(raw: Manifest) -> Result<Manifest, String> {
         return Err("manifest has no components".to_string());
     }
     for (name, component) in &raw.components {
-        if name.trim().is_empty() {
-            return Err("manifest contains an empty component name".to_string());
+        if !is_safe_component(name) {
+            return Err(format!("manifest has an unsafe component name: {name:?}"));
         }
-        if component.version.trim().is_empty() {
-            return Err(format!("component {name} has an empty version"));
+        if !is_safe_component(&component.version) {
+            return Err(format!(
+                "component {name} has an unsafe version: {:?}",
+                component.version
+            ));
         }
-        if component.paths.is_empty() || component.paths.iter().any(|p| p.trim().is_empty()) {
-            return Err(format!("component {name} has empty paths"));
+        if component.paths.is_empty()
+            || component
+                .paths
+                .iter()
+                .any(|path| !is_safe_relative_path(path))
+        {
+            return Err(format!(
+                "component {name} has empty or unsafe paths"
+            ));
         }
         if !is_sha256(&component.sha256) {
             return Err(format!(
@@ -84,12 +124,14 @@ impl Manifest {
         Manifest::parse(include_str!("../../client/runtime-manifest.json"))
     }
 
+    #[allow(dead_code)]
     pub fn fetch(url: &str) -> Result<Manifest, String> {
         if !url.starts_with("https://") {
             return Err(format!("manifest url must use https: {url}"));
         }
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
+            .https_only(true)
             .build();
         let agent: ureq::Agent = config.into();
         let mut response = agent
@@ -174,6 +216,18 @@ mod tests {
     fn parse_rejects_empty_components() {
         let err = Manifest::parse(r#"{"schema": 1, "components": {}}"#).unwrap_err();
         assert!(err.to_lowercase().contains("components"), "error was: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_unsafe_component_names_versions_and_paths() {
+        let bad_name = VALID.replace("\"speederv2\": {", "\"..\": {");
+        assert!(Manifest::parse(&bad_name).is_err(), "unsafe component name accepted");
+        let bad_version = VALID.replace("\"version\": \"20261202.0\"", "\"version\": \"../1.0\"");
+        assert!(Manifest::parse(&bad_version).is_err(), "unsafe version accepted");
+        let bad_path = VALID.replace("\"paths\": [\"speederv2\"]", "\"paths\": [\"../speederv2\"]");
+        assert!(Manifest::parse(&bad_path).is_err(), "unsafe path accepted");
+        let abs_path = VALID.replace("\"paths\": [\"speederv2\"]", "\"paths\": [\"/abs/speederv2\"]");
+        assert!(Manifest::parse(&abs_path).is_err(), "absolute path accepted");
     }
 
     #[test]

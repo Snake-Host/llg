@@ -29,11 +29,6 @@ pub const WIN_SING_BOX_EXE: &[u8] = include_bytes!("../../client/windows/bin/sin
 #[cfg(target_os = "windows")]
 pub const WIN_SQLITE3_EXE: &[u8] = include_bytes!("../../client/windows/bin/sqlite3.exe");
 
-#[cfg(target_os = "linux")]
-pub const LINUX_SPEEDERV2: &[u8] = include_bytes!("../../client/linux/bin/speederv2");
-#[cfg(target_os = "linux")]
-pub const LINUX_SING_BOX: &[u8] = include_bytes!("../../client/linux/bin/sing-box");
-
 pub const EXE_NAME: &str = if cfg!(windows) { "llg.exe" } else { "llg" };
 
 pub fn default_home() -> PathBuf {
@@ -132,6 +127,7 @@ impl Layout {
         self.config_dir.join("throne-template.db")
     }
 
+    #[cfg(target_os = "linux")]
     pub fn deps_dir(&self) -> PathBuf {
         self.home.join("deps")
     }
@@ -141,6 +137,7 @@ impl Layout {
         self.platform_dir.join("llg-wg.conf")
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn extra_core_binaries(&self) -> (PathBuf, PathBuf) {
         #[cfg(target_os = "windows")]
         {
@@ -348,24 +345,6 @@ pub fn ensure_extracted(layout: &Layout) -> Result<(), String> {
         install_asset(
             &layout.bin_dir.join("sqlite3.exe"),
             WIN_SQLITE3_EXE,
-            true,
-            false,
-            false,
-        )?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        install_asset(
-            &layout.bin_dir.join("speederv2"),
-            LINUX_SPEEDERV2,
-            true,
-            false,
-            false,
-        )?;
-        install_asset(
-            &layout.bin_dir.join("sing-box"),
-            LINUX_SING_BOX,
             true,
             false,
             false,
