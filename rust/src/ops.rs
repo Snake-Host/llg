@@ -110,6 +110,7 @@ pub(crate) fn import_wireguard_config_with_running(
     Ok(ApplyOutcome { wg, vps_addr })
 }
 
+#[allow(dead_code)]
 pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
     reset_to_defaults_with_running(layout, linux::throne_running())
 }

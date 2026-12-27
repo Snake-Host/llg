@@ -90,6 +90,7 @@ fn run_action_inner(
     }
 }
 
+#[allow(dead_code)]
 pub fn run_action(
     action: Action,
     layout: &Layout,
