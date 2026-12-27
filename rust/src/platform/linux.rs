@@ -529,6 +529,19 @@ pub fn ensure_firewall_allows(_rules: &[(String, PathBuf)]) -> Result<(), String
     Ok(())
 }
 
+pub fn prepare_tunnel(_layout: &Layout) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn stop_tunnel(_layout: &Layout) -> Result<(), String> {
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn tunnel_status(_layout: &Layout) -> Result<crate::platform::TunnelStatus, String> {
+    Ok(crate::platform::TunnelStatus::default())
+}
+
 pub fn wireguard_firewall_executable() -> Option<PathBuf> {
     None
 }
@@ -889,6 +902,17 @@ mod tests {
         super::terminate_process(&identity).unwrap();
         let _ = child.wait();
         assert!(!super::process_alive(&identity));
+    }
+
+    #[test]
+    fn linux_tunnel_stubs_are_inert() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        assert_eq!(crate::platform::TunnelStatus::default(), crate::platform::TunnelStatus { installed: false, running: false, manual_startup: false });
+        assert!(super::prepare_tunnel(&layout).is_ok());
+        assert!(super::stop_tunnel(&layout).is_ok());
+        assert_eq!(super::tunnel_status(&layout).unwrap(), crate::platform::TunnelStatus::default());
+        assert!(super::ensure_firewall_allows(&[]).is_ok());
     }
 
 }

@@ -16,6 +16,13 @@ pub struct RunningProcess {
     pub path: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TunnelStatus {
+    pub installed: bool,
+    pub running: bool,
+    pub manual_startup: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -111,8 +118,12 @@ pub use linux::*;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
+mod windows_firewall;
+#[cfg(target_os = "windows")]
 mod windows_network;
 #[cfg(target_os = "windows")]
 mod windows_process;
+#[cfg(target_os = "windows")]
+mod windows_service;
 #[cfg(target_os = "windows")]
 pub use windows::*;

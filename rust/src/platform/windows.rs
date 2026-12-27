@@ -1,8 +1,8 @@
 //! Windows platform implementation: paths, process control, tunnel lifecycle.
 
 use super::windows_parse::{
-    app_name_from_path as parse_app_name_from_path, firewall_allow_rules_script,
-    parse_cim_processes, select_llg_extra_core_processes,
+    app_name_from_path as parse_app_name_from_path, parse_cim_processes,
+    select_llg_extra_core_processes,
     select_throne_processes, WinProcessInfo,
 };
 use super::RunningProcess;
@@ -219,24 +219,19 @@ if (Get-Service -Name 'WireGuardTunnel$llg-wg' -ErrorAction SilentlyContinue) { 
 }
 
 pub fn ensure_firewall_allows(rules: &[(String, PathBuf)]) -> Result<(), String> {
-    if rules.is_empty() {
-        return Ok(());
-    }
-    let mut payload = String::new();
-    for (rule_name, exe_path) in rules {
-        if !payload.is_empty() {
-            payload.push('\n');
-        }
-        payload.push_str(rule_name);
-        payload.push('|');
-        payload.push_str(&exe_path.to_string_lossy());
-    }
-    crate::win::run_powershell_with_env(
-        firewall_allow_rules_script(),
-        &[("LLG_FIREWALL_RULES", payload.as_str())],
-    )
-    .map(|_| ())
-    .map_err(|err| format!("failed to configure Windows Firewall rules: {err}"))
+    super::windows_firewall::ensure_rules(rules)
+}
+
+pub fn prepare_tunnel(layout: &Layout) -> Result<(), String> {
+    super::windows_service::prepare(layout)
+}
+
+pub fn stop_tunnel(layout: &Layout) -> Result<(), String> {
+    super::windows_service::stop(layout)
+}
+
+pub fn tunnel_status(layout: &Layout) -> Result<super::TunnelStatus, String> {
+    super::windows_service::status(layout)
 }
 
 pub fn wireguard_firewall_executable() -> Option<PathBuf> {
