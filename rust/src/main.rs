@@ -3,6 +3,8 @@ mod deps;
 #[cfg(target_os = "linux")]
 mod linux;
 mod manifest;
+#[cfg(target_os = "linux")]
+mod throne_db;
 mod wgconfig;
 
 use assets::Layout;
