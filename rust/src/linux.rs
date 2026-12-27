@@ -257,12 +257,87 @@ pub fn prerequisite_guidance() -> Vec<String> {
     prereq_guidance_from(tun_exists, has_cap)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningProcess {
+    pub name: String,
+    pub path: String,
+}
+
+const SYSTEM_HELPER_PREFIXES: [&str; 7] = [
+    "/usr/lib/",
+    "/usr/lib64/",
+    "/usr/libexec/",
+    "/usr/sbin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+];
+
+pub fn app_name_from_path(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut processes = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let pid_text = file_name.to_string_lossy();
+        if pid_text.is_empty() || !pid_text.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        let pid_dir = entry.path();
+        let comm = fs::read_to_string(pid_dir.join("comm")).unwrap_or_default();
+        let name = comm.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(exe) = fs::read_link(pid_dir.join("exe")) else {
+            continue;
+        };
+        let path = exe.to_string_lossy().to_string();
+        if path.is_empty() || name.is_empty() {
+            continue;
+        }
+        if SYSTEM_HELPER_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        {
+            continue;
+        }
+        if seen.insert((name.clone(), path.clone())) {
+            processes.push(RunningProcess { name, path });
+        }
+    }
+    processes.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    processes
+}
+
+#[allow(dead_code)]
+pub fn running_processes() -> Vec<RunningProcess> {
+    collect_processes_from(Path::new("/proc"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::Layout;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     fn layout_for(tmp: &TempDir) -> Layout {
@@ -382,4 +457,67 @@ mod tests {
             ]
         );
     }
+    fn make_proc_entry(
+        proc_root: &Path,
+        pid: &str,
+        comm: Option<&str>,
+        exe_target: Option<&str>,
+    ) {
+        let dir = proc_root.join(pid);
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(comm) = comm {
+            fs::write(dir.join("comm"), comm).unwrap();
+        }
+        if let Some(target) = exe_target {
+            std::os::unix::fs::symlink(target, dir.join("exe")).unwrap();
+        }
+    }
+
+    #[test]
+    fn app_name_from_path_handles_paths() {
+        assert_eq!(
+            app_name_from_path(Path::new("/usr/bin/firefox")),
+            Some("firefox".to_string())
+        );
+        assert_eq!(
+            app_name_from_path(Path::new("/home/u/My Game/game.exe")),
+            Some("game.exe".to_string())
+        );
+        assert_eq!(app_name_from_path(Path::new("/")), None);
+    }
+
+    #[test]
+    fn collect_processes_filters_dedupes_and_sorts() {
+        let tmp = TempDir::new().unwrap();
+        make_proc_entry(tmp.path(), "101", Some("firefox\n"), Some("/usr/bin/firefox"));
+        make_proc_entry(tmp.path(), "102", Some("firefox"), Some("/usr/bin/firefox"));
+        make_proc_entry(tmp.path(), "103", Some("helper"), Some("/usr/lib/x/helper"));
+        make_proc_entry(tmp.path(), "104", Some("game"), Some("/home/u/Game/game.exe"));
+        make_proc_entry(tmp.path(), "105", Some("z"), None);
+        make_proc_entry(tmp.path(), "self", Some("firefox"), Some("/usr/bin/firefox"));
+        let result = collect_processes_from(tmp.path());
+        assert_eq!(
+            result,
+            vec![
+                RunningProcess {
+                    name: "firefox".to_string(),
+                    path: "/usr/bin/firefox".to_string(),
+                },
+                RunningProcess {
+                    name: "game".to_string(),
+                    path: "/home/u/Game/game.exe".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_processes_handles_all_filtered() {
+        let tmp = TempDir::new().unwrap();
+        make_proc_entry(tmp.path(), "1", Some("systemd"), Some("/lib/systemd/systemd"));
+        make_proc_entry(tmp.path(), "2", Some("helper"), Some("/usr/libexec/helper"));
+        make_proc_entry(tmp.path(), "3", Some("missing"), None);
+        assert!(collect_processes_from(tmp.path()).is_empty());
+    }
+
 }
