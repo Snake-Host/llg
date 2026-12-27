@@ -1,4 +1,5 @@
 mod assets;
+mod deps;
 mod manifest;
 mod wgconfig;
 

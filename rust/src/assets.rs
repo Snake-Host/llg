@@ -132,6 +132,10 @@ impl Layout {
         self.config_dir.join("throne-template.db")
     }
 
+    pub fn deps_dir(&self) -> PathBuf {
+        self.home.join("deps")
+    }
+
     #[cfg(target_os = "windows")]
     pub fn kernel_wg_conf(&self) -> PathBuf {
         self.platform_dir.join("llg-wg.conf")
