@@ -180,7 +180,10 @@ pub(crate) fn reset_to_defaults_with_running(
     Ok(backup)
 }
 
-fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
+pub(crate) fn firewall_rules_for_manifest(
+    layout: &Layout,
+    manifest: &Manifest,
+) -> Result<Vec<(String, PathBuf)>, String> {
     let mut targets: Vec<(String, PathBuf)> = Vec::new();
     for (component_name, component) in &manifest.components {
         if !deps::is_ready(layout, component_name, component) {
@@ -206,6 +209,11 @@ fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Resu
     if let Some(wireguard) = platform::wireguard_firewall_executable() {
         targets.push(("LLG wireguard (wireguard.exe)".to_string(), wireguard));
     }
+    Ok(targets)
+}
+
+fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
+    let targets = firewall_rules_for_manifest(layout, manifest)?;
     platform::ensure_firewall_allows(&targets)
 }
 
