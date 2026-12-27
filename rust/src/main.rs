@@ -1,6 +1,7 @@
 mod assets;
 mod deps;
 mod gui;
+mod logging;
 mod manifest;
 mod ops;
 mod platform;
