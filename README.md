@@ -69,7 +69,7 @@ Everything lives in markdown under [`docs/`](docs/):
 - [Server deployment](docs/server-deployment.md) — VPS Compose stack (wg-easy + UDPspeeder)
 - [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues
 - [Security and key rotation](docs/security.md) — secrets, permissions, verified downloads
-- [Building and releasing](docs/building.md) — local builds, tests, runtime manifest, release CI
+- [Building and releasing](docs/building.md) — local builds, tests, runtime manifest, manual releases
 
 ## Repository layout
 

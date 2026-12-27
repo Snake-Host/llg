@@ -4,7 +4,7 @@
 
 - Rust toolchain (stable) with Cargo
 - For the Linux GUI build: a normal Linux desktop toolchain (no GTK/WebKit dev libraries are required — the GUI uses egui and `rfd` via xdg-desktop-portal)
-- For Windows builds: `rustup target add x86_64-pc-windows-msvc` and `cargo install cargo-xwin --locked` (or build natively on Windows; CI runs `cargo check/test` on `windows-latest`)
+- For Windows builds: `rustup target add x86_64-pc-windows-msvc` and `cargo install cargo-xwin --locked` (or build natively on Windows and run `cargo check --locked` / `cargo test --locked` there)
 
 ## Build locally
 
@@ -35,14 +35,30 @@ Runtime dependencies are pinned in platform manifests compiled into the matching
 
 Users install/update these through the GUI; `llg setup` (Windows elevated) does the same from the terminal.
 
-## Release CI
+## Manual releases
 
-On a `v*` tag, `.github/workflows/release.yml`:
+Releases are built and published locally (there is no hosted CI workflow):
 
-1. Runs the Linux check job (`cargo check --locked`, `cargo test --locked`, script syntax checks, both manifest JSON checks) and the `windows-check` job on `windows-latest` (`cargo check/test --locked`).
-2. Builds the Linux and Windows LLG binaries with the embedded platform manifests (cross-build via `cargo-xwin` in `rust/build.sh`).
-3. Publishes both `client/runtime-manifest.json` and `client/runtime-manifest-windows.json` to the rolling `runtime` release tag (created/updated by CI) so the GUI's "Check for updates" can fetch them.
-4. Publishes `llg-linux-x86_64`, `llg-windows-x86_64.exe`, `SHA256SUMS`, `dist/README.md`, and `VERSIONS.txt` to the version release.
+1. Run the checks above on Linux and, for Windows changes, natively on Windows.
+2. Update the version in `rust/Cargo.toml`, `rust/Cargo.lock`, and `VERSIONS.txt`, then commit and tag:
+   ```bash
+   git tag -a vX.Y.Z -m "LLG vX.Y.Z"
+   git push origin main vX.Y.Z
+   ```
+3. Build the binaries and checksums:
+   ```bash
+   ./rust/build.sh
+   (cd dist && sha256sum llg-linux-x86_64 llg-windows-x86_64.exe > SHA256SUMS)
+   ```
+4. Publish the version release and upload the runtime manifests:
+   ```bash
+   gh release create vX.Y.Z --verify-tag \
+     dist/llg-linux-x86_64 dist/llg-windows-x86_64.exe dist/SHA256SUMS \
+     dist/README.md VERSIONS.txt --title "LossLessGaming (LLG) vX.Y.Z"
+   gh release upload runtime client/runtime-manifest.json \
+     client/runtime-manifest-windows.json --clobber
+   ```
+   (The `runtime` release is a prerelease holding both platform manifests; if it does not exist yet, create it with `gh release create runtime ... --prerelease`.)
 
 Both manifests point dependencies at their pinned upstream release archives, so first-run downloads work without extra LLG-hosted binary assets. `client/windows/` legacy payloads/scripts are removed.
 
