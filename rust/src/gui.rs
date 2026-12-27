@@ -394,6 +394,14 @@ impl LlgApp {
         let layout = self.layout.clone();
         let manifest = self.manifest.clone();
         let ctx = ctx.clone();
+        let needs_running_check = matches!(
+            &action,
+            Action::ImportConfig(_)
+                | Action::ResetToDefaults
+                | Action::AddApp { .. }
+                | Action::RemoveApp { .. }
+                | Action::SetTier(_)
+        );
         thread::spawn(move || {
             let emit_tx = tx.clone();
             let mut emit = |event: UiEvent| {
@@ -402,7 +410,11 @@ impl LlgApp {
                     manifest: None,
                 });
             };
-            let running = platform::throne_running_for_layout(&layout);
+            let running = if needs_running_check {
+                platform::throne_running_for_layout(&layout)
+            } else {
+                false
+            };
             match run_action_inner(action, &layout, &manifest, running, &mut emit) {
                 Ok((outcome, new_manifest)) => {
                     let _ = tx.send(WorkerMessage {
@@ -456,8 +468,22 @@ impl LlgApp {
                     if let Some(manifest) = message.manifest {
                         self.manifest = manifest;
                     }
-                    if matches!(outcome, ActionOutcome::TierSet) {
+                    let state_only = matches!(
+                        &outcome,
+                        ActionOutcome::ThroneStarted | ActionOutcome::ThroneStopped
+                    );
+                    let refreshed_for_tier = matches!(&outcome, ActionOutcome::TierSet);
+                    if refreshed_for_tier {
                         self.refresh();
+                    }
+                    if matches!(&outcome, ActionOutcome::ThroneStarted) {
+                        self.throne_running = true;
+                        self.tunnel_present = true;
+                        self.last_throne_check = None;
+                    } else if matches!(&outcome, ActionOutcome::ThroneStopped) {
+                        self.throne_running = false;
+                        self.tunnel_present = false;
+                        self.last_throne_check = None;
                     }
                     self.message = Some(match outcome {
                         ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
@@ -482,7 +508,9 @@ impl LlgApp {
                             self.tier_selection.client, self.tier_selection.server
                         ),
                     });
-                    self.refresh();
+                    if !state_only && !refreshed_for_tier {
+                        self.refresh();
+                    }
                 }
                 UiEvent::Failed(err) => {
                     self.busy = false;

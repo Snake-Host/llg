@@ -335,14 +335,33 @@ pub fn strip_windows_verbatim_prefix(path: &str) -> String {
     }
 }
 
-pub fn firewall_allow_rule_script() -> &'static str {
+pub fn firewall_allow_rules_script() -> &'static str {
     r#"$ErrorActionPreference = 'Stop'
-$name = $env:LLG_FIREWALL_RULE_NAME
-$exe = $env:LLG_FIREWALL_EXE
-if ([string]::IsNullOrWhiteSpace($name)) { throw 'LLG firewall rule name is empty.' }
-if (-not (Test-Path -LiteralPath $exe)) { throw "Firewall target executable not found: $exe" }
-Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule -Confirm:$false -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Profile Any -Enabled True -Confirm:$false -ErrorAction Stop | Out-Null
+$raw = [string]$env:LLG_FIREWALL_RULES
+foreach ($line in ($raw -split "`n")) {
+    $line = $line.Trim()
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $sep = $line.IndexOf('|')
+    if ($sep -lt 1) { throw "Invalid firewall rule entry: $line" }
+    $name = $line.Substring(0, $sep)
+    $exe = $line.Substring($sep + 1)
+    if (-not (Test-Path -LiteralPath $exe)) { throw "Firewall target executable not found: $exe" }
+    $existing = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
+    $upToDate = $false
+    if ($existing.Count -eq 1) {
+        $rule = $existing[0]
+        if ($rule.Enabled -eq 'True' -and $rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Allow') {
+            $app = $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+            if ($app -and $app.Program -and ([string]$app.Program).Equals($exe, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $upToDate = $true
+            }
+        }
+    }
+    if (-not $upToDate) {
+        $existing | Remove-NetFirewallRule -Confirm:$false -ErrorAction SilentlyContinue
+        New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Profile Any -Enabled True -Confirm:$false -ErrorAction Stop | Out-Null
+    }
+}
 "#
 }
 
@@ -690,10 +709,11 @@ mod tests {
     }
 
     #[test]
-    fn firewall_script_is_program_scoped_and_idempotent() {
-        let script = firewall_allow_rule_script();
-        assert!(script.contains("$env:LLG_FIREWALL_RULE_NAME"));
-        assert!(script.contains("$env:LLG_FIREWALL_EXE"));
+    fn firewall_script_is_program_scoped_batched_and_idempotent() {
+        let script = firewall_allow_rules_script();
+        assert!(script.contains("$env:LLG_FIREWALL_RULES"));
+        assert!(script.contains("Get-NetFirewallRule -DisplayName $name"));
+        assert!(script.contains("Get-NetFirewallApplicationFilter"));
         assert!(script.contains("Remove-NetFirewallRule"));
         assert!(script.contains("New-NetFirewallRule"));
         assert!(script.contains("-Direction Inbound"));

@@ -31,6 +31,35 @@ fn main() {
 }
 
 #[cfg(target_os = "windows")]
+fn hide_own_console_if_standalone() {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> *mut c_void;
+        fn GetConsoleProcessList(process_list: *mut u32, process_count: u32) -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
+    }
+
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pids = [0u32; 2];
+        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        // Hide only a console created just for LLG; keep a terminal the user
+        // launched llg from visible.
+        if count == 1 {
+            ShowWindow(hwnd, 0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn quote_cmd_arg(arg: &str) -> String {
     if arg.is_empty() || arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
         format!("\"{}\"", arg.replace('"', "\\\""))
@@ -58,12 +87,15 @@ fn run_cli() -> Result<(), String> {
     let layout = Layout::new(assets::default_home());
 
     if is_extra_core_invocation(&args) {
+        #[cfg(target_os = "windows")]
+        hide_own_console_if_standalone();
         return extra_core(&layout, &args);
     }
 
     if args.is_empty() {
         #[cfg(target_os = "windows")]
         {
+            hide_own_console_if_standalone();
             if !win::is_admin() {
                 win::elevate_self("")?;
                 return Ok(());
@@ -312,7 +344,7 @@ fn print_status(layout: &Layout) -> Result<(), String> {
             "missing"
         }
     );
-    match platform::throne_running_checked(layout) {
+    match platform::throne_running_for_status(layout) {
         Ok(true) => println!("Throne running: yes"),
         Ok(false) => println!("Throne running: no"),
         Err(err) => println!("Throne running: unknown ({err})"),
@@ -680,12 +712,13 @@ pub(crate) mod win {
         Ok(stdout)
     }
 
+    pub(crate) fn throne_running_checked() -> Result<bool, String> {
+        let script = "$p = @(Get-Process -Name 'Throne','ThroneCore' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name); if ($p.Count -gt 0 -and $p[0]) { $p[0] }; exit 0";
+        run_powershell(script).map(|output| !output.trim().is_empty())
+    }
+
     pub fn throne_running() -> bool {
-        let script = "Get-Process -Name 'Throne','ThroneCore' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name";
-        match run_powershell(script) {
-            Ok(output) => !output.trim().is_empty(),
-            Err(_) => true,
-        }
+        throne_running_checked().unwrap_or(true)
     }
 
     pub fn lan_ipv4() -> Result<String, String> {
@@ -797,6 +830,12 @@ try {
         New-NetRoute -DestinationPrefix '0.0.0.0/0' -InterfaceIndex $idx -NextHop '0.0.0.0' -RouteMetric $routeMetric -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
     } elseif ([int]$route.RouteMetric -ne $routeMetric) {
         Set-NetRoute -InterfaceIndex $idx -DestinationPrefix '0.0.0.0/0' -RouteMetric $routeMetric -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+    }
+    try {
+        Set-Service -Name $serviceName -StartupType Manual -ErrorAction Stop
+    } catch {
+        & $wgExe /uninstalltunnelservice 'llg-wg' 2>&1 | Out-Null
+        throw
     }
     Write-Output ("LLG_TUNNEL_OK|" + $adapterName + "|" + $ip.IPAddress + "|" + $idx + "|" + $routeMetric)
 } catch {

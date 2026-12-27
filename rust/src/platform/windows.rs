@@ -2,7 +2,7 @@
 
 use super::windows_parse::{
     app_name_from_path as parse_app_name_from_path, collect_running_processes,
-    firewall_allow_rule_script, parse_cim_processes, select_llg_extra_core_processes,
+    firewall_allow_rules_script, parse_cim_processes, select_llg_extra_core_processes,
     select_throne_processes, WinProcessInfo,
 };
 use super::RunningProcess;
@@ -56,9 +56,11 @@ pub fn legacy_throne_db_path(layout: &Layout) -> Option<PathBuf> {
         .join("config")
         .join("throne.db");
     let mut candidates = vec![layout.home.join(&relative)];
-    let fallback = legacy_default_home().join(&relative);
-    if fallback != layout.home.join(&relative) {
-        candidates.push(fallback);
+    if !cfg!(test) {
+        let fallback = legacy_default_home().join(&relative);
+        if fallback != layout.home.join(&relative) {
+            candidates.push(fallback);
+        }
     }
     candidates.into_iter().find(|path| path.is_file())
 }
@@ -118,6 +120,15 @@ pub fn throne_running_for_layout(layout: &Layout) -> bool {
 
 pub fn any_throne_running() -> bool {
     crate::win::throne_running()
+}
+
+pub fn throne_running_for_status(layout: &Layout) -> Result<bool, String> {
+    if throne_running_checked(layout)? {
+        return Ok(true);
+    }
+    // A non-elevated status query cannot read CommandLine/ExecutablePath of
+    // elevated Throne processes. Fall back to a process-name check for status.
+    crate::win::throne_running_checked()
 }
 
 pub fn tunnel_present_checked(_layout: &Layout) -> Result<bool, String> {
@@ -207,17 +218,25 @@ if (Get-Service -Name 'WireGuardTunnel$llg-wg' -ErrorAction SilentlyContinue) { 
     Ok(())
 }
 
-pub fn ensure_firewall_allow(rule_name: &str, exe_path: &Path) -> Result<(), String> {
-    let exe = exe_path.to_string_lossy();
+pub fn ensure_firewall_allows(rules: &[(String, PathBuf)]) -> Result<(), String> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let mut payload = String::new();
+    for (rule_name, exe_path) in rules {
+        if !payload.is_empty() {
+            payload.push('\n');
+        }
+        payload.push_str(rule_name);
+        payload.push('|');
+        payload.push_str(&exe_path.to_string_lossy());
+    }
     crate::win::run_powershell_with_env(
-        firewall_allow_rule_script(),
-        &[
-            ("LLG_FIREWALL_RULE_NAME", rule_name),
-            ("LLG_FIREWALL_EXE", exe.as_ref()),
-        ],
+        firewall_allow_rules_script(),
+        &[("LLG_FIREWALL_RULES", payload.as_str())],
     )
     .map(|_| ())
-    .map_err(|err| format!("failed to add Windows Firewall rule '{rule_name}': {err}"))
+    .map_err(|err| format!("failed to configure Windows Firewall rules: {err}"))
 }
 
 pub fn wireguard_firewall_executable() -> Option<PathBuf> {
@@ -239,13 +258,6 @@ pub fn prepare_throne_start(layout: &Layout) -> Result<(), String> {
     let kernel_text = wg.render_kernel_config(&peer)?;
     assets::write_if_changed(&conf_path, kernel_text.as_bytes(), true)?;
     crate::win::ensure_tunnel(&conf_path)?;
-    let script = "$svc = Get-Service -Name 'WireGuardTunnel$llg-wg' -ErrorAction SilentlyContinue; if (-not $svc) { throw 'WireGuard tunnel service llg-wg was not created.' }; Set-Service -Name 'WireGuardTunnel$llg-wg' -StartupType Manual -ErrorAction Stop";
-    if let Err(err) = crate::win::run_powershell(script) {
-        let cleanup = r#"$wg = 'C:\Program Files\WireGuard\wireguard.exe'
-if (Test-Path -LiteralPath $wg) { & $wg /uninstalltunnelservice 'llg-wg' 2>&1 | Out-Null }"#;
-        let _ = crate::win::run_powershell(cleanup);
-        return Err(format!("failed to configure llg-wg tunnel service: {err}"));
-    }
     Ok(())
 }
 

@@ -155,8 +155,9 @@ fn validate_expected_db(conn: &Connection) -> Result<(), String> {
     } else if profile_type == "direct" {
         serde_json::from_str::<serde_json::Value>(&outbound_json)
             .map(|value| {
-                value.get("tag").and_then(|v| v.as_str()) == Some("llg-wg")
-                    && value.get("bind_interface").and_then(|v| v.as_str()) == Some("llg-wg")
+                let tag = value.get("tag").and_then(|v| v.as_str());
+                let bind_interface = value.get("bind_interface").and_then(|v| v.as_str());
+                tag.is_some() && bind_interface == Some("llg-wg")
             })
             .unwrap_or(false)
     } else {
@@ -1051,6 +1052,101 @@ fn lookup_tier_ids(
     Ok(profile_id.map(|profile_id| (group_id, profile_id)))
 }
 
+fn stored_tier_selection(conn: &Connection) -> Result<Option<TierSelection>, String> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'llg_selected_tier'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read llg_selected_tier: {err}"))?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let Some((client, server)) = parse_extra_core_tier(&stored) else {
+        return Ok(None);
+    };
+    Ok(Some(TierSelection { client, server }))
+}
+
+fn current_group_server(conn: &Connection) -> Result<Option<u8>, String> {
+    let group_text: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'current_group'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read current_group: {err}"))?;
+    let Some(group_text) = group_text else {
+        return Ok(None);
+    };
+    let Ok(group_id) = group_text.parse::<i64>() else {
+        return Ok(None);
+    };
+    let group_name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM groups WHERE id = ?1",
+            params![group_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read server tier group: {err}"))?;
+    Ok(group_name.as_deref().and_then(parse_server_tier))
+}
+
+fn default_tier_for_current_group(conn: &Connection) -> Result<TierSelection, String> {
+    let fallback = TierSelection { client: 0, server: 1 };
+    let Some(server) = current_group_server(conn)? else {
+        return Ok(fallback);
+    };
+    let candidate = TierSelection { client: 0, server };
+    if lookup_tier_ids(conn, candidate)?.is_some() {
+        Ok(candidate)
+    } else {
+        Ok(fallback)
+    }
+}
+
+pub fn ensure_start_selection(db_path: &Path) -> Result<TierSelection, String> {
+    let conn = open_valid_db(db_path)?;
+    let remember_enabled: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'remember_enable'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read remember_enable: {err}"))?;
+    let stored = stored_tier_selection(&conn)?;
+    if let Some(selection) = read_tier_selection(&conn)? {
+        if remember_enabled.as_deref() == Some("true") && stored == Some(selection) {
+            return Ok(selection);
+        }
+        drop(conn);
+        set_tier_selection(db_path, selection)?;
+        return Ok(selection);
+    }
+    let stored_candidate = match stored {
+        Some(candidate) if lookup_tier_ids(&conn, candidate)?.is_some() => Some(candidate),
+        _ => None,
+    };
+    let selection = match stored_candidate {
+        Some(candidate) => candidate,
+        None => default_tier_for_current_group(&conn)?,
+    };
+    if lookup_tier_ids(&conn, selection)?.is_none() {
+        return Err(format!(
+            "Throne database is missing the Server T{} group or C{}-S{} profile; use Reset to defaults.",
+            selection.server, selection.client, selection.server
+        ));
+    }
+    drop(conn);
+    set_tier_selection(db_path, selection)?;
+    Ok(selection)
+}
+
 pub fn get_tier_selection(db_path: &Path) -> Result<Option<TierSelection>, String> {
     with_db_copy(db_path, |temp_db| {
         let conn = open_read_valid_db(temp_db)?;
@@ -1077,6 +1173,10 @@ pub fn set_tier_selection(db_path: &Path, selection: TierSelection) -> Result<()
         ("current_group", group_id.to_string()),
         ("remember_id", profile_id.to_string()),
         ("remember_enable", "true".to_string()),
+        (
+            "llg_selected_tier",
+            format!("C{} T{}", selection.client, selection.server),
+        ),
     ] {
         tx.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -1121,6 +1221,34 @@ mod tests {
             endpoint_host: "vpn.example.com".to_string(),
             endpoint_port: port,
             keepalive: 25,
+        }
+    }
+
+    fn apply_test_config(db: &Path, endpoint: &Path, wg: &WgConfig) {
+        #[cfg(target_os = "windows")]
+        {
+            let kernel = endpoint.with_file_name("llg-wg.conf");
+            apply_wireguard_windows_with_peer(
+                db,
+                endpoint,
+                Path::new(r"C:\LLG\llg.exe"),
+                wg,
+                "203.0.113.9",
+                "192.168.1.50",
+                &kernel,
+            )
+            .unwrap();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            apply_wireguard(
+                db,
+                endpoint,
+                Path::new("/opt/llg/llg"),
+                wg,
+                "203.0.113.9",
+            )
+            .unwrap();
         }
     }
 
@@ -1349,14 +1477,7 @@ mod tests {
         assert!(!is_configured(&db));
         assert!(!is_configured(&tmp.path().join("missing.db")));
         let endpoint = tmp.path().join("config/endpoint.json");
-        apply_wireguard(
-            &db,
-            &endpoint,
-            Path::new("/opt/llg/llg"),
-            &fixture_wg("private", "", 51820),
-            "203.0.113.9",
-        )
-        .unwrap();
+        apply_test_config(&db, &endpoint, &fixture_wg("private", "", 51820));
         assert!(is_configured(&db));
     }
 
@@ -1694,6 +1815,50 @@ mod tests {
     }
 
     #[test]
+    fn ensure_start_selection_repairs_throne_reset_remember_id() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        set_tier_selection(&db, TierSelection { client: 3, server: 5 }).unwrap();
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("UPDATE settings SET value = '-1919' WHERE key = 'remember_id'", [])
+                .unwrap();
+        }
+        assert_eq!(
+            ensure_start_selection(&db).unwrap(),
+            TierSelection { client: 3, server: 5 }
+        );
+        assert_eq!(
+            get_tier_selection(&db).unwrap(),
+            Some(TierSelection { client: 3, server: 5 })
+        );
+        assert_eq!(setting(&db, "remember_enable"), "true");
+        assert_eq!(setting(&db, "llg_selected_tier"), "C3 T5");
+        assert_ne!(setting(&db, "remember_id"), "-1919");
+    }
+
+    #[test]
+    fn ensure_start_selection_uses_current_group_when_no_saved_tier() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("UPDATE settings SET value = '1' WHERE key = 'current_group'", [])
+                .unwrap();
+            conn.execute("UPDATE settings SET value = '-1919' WHERE key = 'remember_id'", [])
+                .unwrap();
+        }
+        assert_eq!(
+            ensure_start_selection(&db).unwrap(),
+            TierSelection { client: 0, server: 0 }
+        );
+        assert_eq!(
+            get_tier_selection(&db).unwrap(),
+            Some(TierSelection { client: 0, server: 0 })
+        );
+    }
+
+    #[test]
     fn set_tier_selection_rejects_out_of_range_and_missing_rows() {
         let tmp = TempDir::new().unwrap();
         let db = copy_template(&tmp);
@@ -1876,14 +2041,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let db = copy_template(&tmp);
         let endpoint = tmp.path().join("config/endpoint.json");
-        apply_wireguard(
-            &db,
-            &endpoint,
-            Path::new("/opt/llg/llg"),
-            &fixture_wg("private", "", 51820),
-            "203.0.113.9",
-        )
-        .unwrap();
+        apply_test_config(&db, &endpoint, &fixture_wg("private", "", 51820));
         assert!(is_configured(&db));
         {
             let conn = Connection::open(&db).unwrap();
@@ -1996,6 +2154,46 @@ mod tests {
         let endpoint_value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&endpoint).unwrap()).unwrap();
         assert_eq!(endpoint_value["vps_addr"], "203.0.113.9");
+        assert!(check_configured_windows_db(&db).unwrap());
+    }
+
+    #[test]
+    fn windows_apply_repairs_legacy_madrid_wg_profile() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE profiles SET type = 'direct', name = 'madrid-wg (kernel backend)', outbound_json = '{\"type\":\"direct\",\"tag\":\"madrid-wg\",\"bind_interface\":\"llg-wg\"}' WHERE id = 64",
+                [],
+            )
+            .unwrap();
+        }
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        let exe = Path::new(r"C:\Users\u\AppData\Local\LLG\llg.exe");
+        apply_wireguard_windows_with_peer(
+            &db,
+            &endpoint,
+            exe,
+            &fixture_wg("priv", "", 51820),
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let (name, out_json): (String, String) = conn
+            .query_row(
+                "SELECT name, outbound_json FROM profiles WHERE id = 64",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "llg-wg (kernel backend)");
+        let out: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["tag"], "llg-wg");
+        assert_eq!(out["bind_interface"], "llg-wg");
         assert!(check_configured_windows_db(&db).unwrap());
     }
 

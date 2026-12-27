@@ -298,6 +298,10 @@ pub fn throne_running_checked(layout: &Layout) -> Result<bool, String> {
     Ok(throne_running_for_data_dir(&portable_data_dir(layout)))
 }
 
+pub fn throne_running_for_status(layout: &Layout) -> Result<bool, String> {
+    throne_running_checked(layout)
+}
+
 pub fn throne_running_for_layout(layout: &Layout) -> bool {
     throne_running_for_data_dir(&portable_data_dir(layout))
 }
@@ -438,7 +442,7 @@ pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {
     false
 }
 
-pub fn ensure_firewall_allow(_rule_name: &str, _exe_path: &Path) -> Result<(), String> {
+pub fn ensure_firewall_allows(_rules: &[(String, PathBuf)]) -> Result<(), String> {
     Ok(())
 }
 

@@ -206,10 +206,7 @@ fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Resu
     if let Some(wireguard) = platform::wireguard_firewall_executable() {
         targets.push(("LLG wireguard (wireguard.exe)".to_string(), wireguard));
     }
-    for (rule_name, exe) in targets {
-        platform::ensure_firewall_allow(&rule_name, &exe)?;
-    }
-    Ok(())
+    platform::ensure_firewall_allows(&targets)
 }
 
 pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
@@ -232,6 +229,7 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
                 .to_string(),
         );
     }
+    throne_db::ensure_start_selection(&db)?;
     let throne_component = manifest.components.get("throne").unwrap();
     let launcher = throne_component
         .paths
