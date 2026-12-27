@@ -354,6 +354,7 @@ impl Engine {
         let mut stages: Vec<StageTiming> = Vec::new();
         let mut speed: Option<(Child, ProcessIdentity)> = None;
         let mut sing: Option<(Child, ProcessIdentity)> = None;
+        let mut started_children: Vec<ManagedChild> = Vec::new();
         let mut tunnel_prepared = false;
         #[cfg(target_os = "windows")]
         let job = crate::win::Job::new_kill_on_close()
@@ -454,12 +455,11 @@ impl Engine {
             sing = Some((child, identity));
 
             thread::sleep(Duration::from_millis(300));
-            let mut children = Vec::new();
             if let Some((mut child, identity)) = speed.take() {
                 if let Ok(Some(status)) = child.try_wait() {
                     return Err(format!("speederv2 exited during startup ({status})"));
                 }
-                children.push(ManagedChild {
+                started_children.push(ManagedChild {
                     component: "speederv2",
                     child,
                     identity,
@@ -469,7 +469,7 @@ impl Engine {
                 if let Ok(Some(status)) = child.try_wait() {
                     return Err(format!("sing-box exited during startup ({status})"));
                 }
-                children.push(ManagedChild {
+                started_children.push(ManagedChild {
                     component: "sing-box",
                     child,
                     identity,
@@ -478,7 +478,10 @@ impl Engine {
             let runtime = RuntimeState {
                 schema: 1,
                 supervisor: current_identity(),
-                children: children.iter().map(|child| child.identity.clone()).collect(),
+                children: started_children
+                    .iter()
+                    .map(|child| child.identity.clone())
+                    .collect(),
                 tunnel_service: if cfg!(windows) {
                     Some("WireGuardTunnel$llg-wg".to_string())
                 } else {
@@ -486,7 +489,7 @@ impl Engine {
                 },
             };
             write_runtime_state(&self.layout, &runtime)?;
-            inner.running = Some(children);
+            inner.running = Some(std::mem::take(&mut started_children));
             #[cfg(target_os = "windows")]
             {
                 if let Ok(mut stored) = self.job.lock() {
@@ -501,6 +504,7 @@ impl Engine {
         })();
 
         if let Err(err) = outcome {
+            stop_children(&mut started_children, "sing-box");
             if let Some((mut child, identity)) = sing.take() {
                 if platform::process_alive(&identity) {
                     let _ = platform::terminate_process(&identity);
@@ -511,6 +515,7 @@ impl Engine {
             if tunnel_prepared && self.backend.stop_tunnel(&self.layout).is_err() {
                 tracing::warn!("failed to clean up tunnel after start failure");
             }
+            stop_children(&mut started_children, "speederv2");
             if let Some((mut child, identity)) = speed.take() {
                 if platform::process_alive(&identity) {
                     let _ = platform::terminate_process(&identity);
@@ -704,6 +709,7 @@ mod tests {
     struct FakeBackend {
         calls: Arc<Mutex<Vec<String>>>,
         fail_singbox: bool,
+        exit_singbox_immediately: bool,
     }
 
     impl FakeBackend {
@@ -711,16 +717,47 @@ mod tests {
             Self {
                 calls,
                 fail_singbox: false,
+                exit_singbox_immediately: false,
             }
         }
         fn failing(calls: Arc<Mutex<Vec<String>>>) -> Self {
             Self {
                 calls,
                 fail_singbox: true,
+                exit_singbox_immediately: false,
+            }
+        }
+        fn exiting_singbox(calls: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                calls,
+                fail_singbox: false,
+                exit_singbox_immediately: true,
             }
         }
         fn record(&self, entry: impl Into<String>) {
             self.calls.lock().unwrap().push(entry.into());
+        }
+    }
+
+    fn exiting_child() -> Result<Child, String> {
+        #[cfg(unix)]
+        {
+            Command::new("/bin/true")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|err| format!("exiting child: {err}"))
+        }
+        #[cfg(windows)]
+        {
+            Command::new("cmd")
+                .args(["/C", "exit", "0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|err| format!("exiting child: {err}"))
         }
     }
 
@@ -745,8 +782,9 @@ mod tests {
             args: &[String],
             _cwd: &Path,
         ) -> Result<Child, String> {
-            self.record(format!("spawn_speederv2 {}", args.join(" ")));
-            fake_child(30)
+            let child = fake_child(30)?;
+            self.record(format!("spawn_speederv2 {} pid={}", args.join(" "), child.id()));
+            Ok(child)
         }
         fn prepare_tunnel(&self, _layout: &crate::assets::Layout) -> Result<(), String> {
             self.record("prepare_tunnel");
@@ -760,6 +798,8 @@ mod tests {
             self.record("spawn_singbox");
             if self.fail_singbox {
                 Err("fake sing-box start failure".to_string())
+            } else if self.exit_singbox_immediately {
+                exiting_child()
             } else {
                 fake_child(30)
             }
@@ -819,6 +859,33 @@ mod tests {
         assert!(err.contains("fake sing-box start failure"), "{err}");
         assert!(err.contains("logs"), "{err}");
         let recorded = calls.lock().unwrap().clone();
+        assert!(recorded.iter().any(|c| c == "stop_tunnel"));
+        assert!(!runtime_path(&layout).exists());
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn startup_exit_of_singbox_stops_already_started_speederv2() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(
+            layout.clone(),
+            Arc::new(FakeBackend::exiting_singbox(calls.clone())),
+        )
+        .unwrap();
+        let err = engine.start(&Manifest::embedded().unwrap()).unwrap_err();
+        assert!(err.contains("sing-box exited during startup"), "{err}");
+        let recorded = calls.lock().unwrap().clone();
+        let speed_call = recorded
+            .iter()
+            .find(|call| call.starts_with("spawn_speederv2"))
+            .unwrap();
+        let pid: u32 = speed_call
+            .rsplit_once("pid=")
+            .and_then(|(_, pid)| pid.parse().ok())
+            .unwrap();
+        assert!(platform::process_identity(pid).is_none(), "speederv2 pid {pid} was left running");
         assert!(recorded.iter().any(|c| c == "stop_tunnel"));
         assert!(!runtime_path(&layout).exists());
         assert!(!engine.is_running());

@@ -54,7 +54,7 @@ pub fn tunnel_status(layout: &Layout) -> Result<TunnelStatus, String> {
     super::windows_service::status(layout)
 }
 
-pub fn prerequisite_guidance() -> Vec<String> {
+pub fn prerequisite_guidance(_layout: &Layout) -> Vec<String> {
     Vec::new()
 }
 

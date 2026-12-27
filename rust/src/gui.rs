@@ -286,7 +286,7 @@ impl LlgApp {
             Err(err) => self.error = Some(err),
         }
         self.engine_status = self.engine.status();
-        self.prereq_notes = platform::prerequisite_guidance();
+        self.prereq_notes = platform::prerequisite_guidance(&self.layout);
     }
 
     fn can_edit_routing(&self) -> bool {

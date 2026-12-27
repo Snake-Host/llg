@@ -210,12 +210,28 @@ fn prereq_guidance_from(tun_exists: bool, has_cap: bool, sing_box_hint: &str) ->
     messages
 }
 
-pub fn prerequisite_guidance() -> Vec<String> {
+fn sing_box_path_hint(layout: &Layout) -> String {
+    let version = crate::deps::installed_version(layout, "sing-box").or_else(|| {
+        crate::manifest::Manifest::embedded()
+            .ok()
+            .and_then(|manifest| manifest.components.get("sing-box").map(|c| c.version.clone()))
+    });
+    match version {
+        Some(version) => {
+            let path = crate::deps::component_dir(layout, "sing-box", &version).join("sing-box");
+            path.to_string_lossy().to_string()
+        }
+        None => "the installed sing-box binary".to_string(),
+    }
+}
+
+pub fn prerequisite_guidance(layout: &Layout) -> Vec<String> {
     let tun_exists = Path::new("/dev/net/tun").exists();
     let has_cap = fs::read_to_string("/proc/self/status")
         .map(|text| cap_net_admin_from_status(&text))
         .unwrap_or(false);
-    prereq_guidance_from(tun_exists, has_cap, "")
+    let hint = sing_box_path_hint(layout);
+    prereq_guidance_from(tun_exists, has_cap, &hint)
 }
 
 pub fn ensure_firewall_allows(_rules: &[(String, PathBuf)]) -> Result<(), String> {
@@ -299,6 +315,22 @@ mod tests {
             .any(|m| m.contains("CAP_NET_ADMIN") && m.contains("/opt/sing-box")));
         assert!(no_cap.iter().all(|m| !m.contains("sudo llg")));
         assert!(prereq_guidance_from(true, true, "").is_empty());
+    }
+
+    #[test]
+    fn capability_hint_uses_current_versioned_sing_box_path() {
+        let tmp = TempDir::new().unwrap();
+        let layout = Layout::new(tmp.path().join("home"));
+        let expected = crate::deps::component_dir(&layout, "sing-box", "1.14.11").join("sing-box");
+        assert_eq!(sing_box_path_hint(&layout), expected.to_string_lossy());
+        let deps_dir = crate::deps::deps_root(&layout);
+        fs::create_dir_all(&deps_dir).unwrap();
+        fs::write(
+            deps_dir.join("installed.json"),
+            r#"{"schema":1,"components":{"sing-box":"1.14.11"}}"#,
+        )
+        .unwrap();
+        assert_eq!(sing_box_path_hint(&layout), expected.to_string_lossy());
     }
 
     #[test]

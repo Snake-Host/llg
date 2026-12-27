@@ -403,7 +403,7 @@ fn print_status(layout: &Layout) -> Result<(), String> {
         Err(err) => println!("LLG running: unknown ({err})"),
     }
     println!("Logs: {}", logging::log_dir(layout).display());
-    for note in platform::prerequisite_guidance() {
+    for note in platform::prerequisite_guidance(layout) {
         println!("Note: {note}");
     }
     Ok(())
