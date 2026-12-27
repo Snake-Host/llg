@@ -1,8 +1,8 @@
 //! Windows platform implementation: paths, process control, tunnel lifecycle.
 
 use super::windows_parse::{
-    app_name_from_path as parse_app_name_from_path, collect_running_processes,
-    firewall_allow_rules_script, parse_cim_processes, select_llg_extra_core_processes,
+    app_name_from_path as parse_app_name_from_path, firewall_allow_rules_script,
+    parse_cim_processes, select_llg_extra_core_processes,
     select_throne_processes, WinProcessInfo,
 };
 use super::RunningProcess;
@@ -279,15 +279,32 @@ pub fn prerequisite_guidance() -> Vec<String> {
     Vec::new()
 }
 
+pub fn process_identity(pid: u32) -> Option<super::ProcessIdentity> {
+    super::windows_process::process_identity(pid)
+}
+
+pub fn process_alive(identity: &super::ProcessIdentity) -> bool {
+    super::windows_process::process_alive(identity)
+}
+
+pub fn terminate_process(identity: &super::ProcessIdentity) -> Result<(), String> {
+    super::windows_process::terminate_process(identity)
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    super::windows_process::open_path(path)
+}
+
+pub fn ensure_tunnel_route() -> Result<(), String> {
+    super::windows_network::ensure_tunnel_route()
+}
+
 pub fn lan_ipv4() -> Result<String, String> {
-    crate::win::lan_ipv4()
+    super::windows_network::lan_ipv4()
 }
 
 pub fn running_processes() -> Result<Vec<RunningProcess>, String> {
-    let script = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress";
-    let processes = query_processes(script)?;
-    let system_root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    Ok(collect_running_processes(&processes, Path::new(&system_root)))
+    super::windows_process::running_processes()
 }
 
 pub fn app_name_from_path(path: &Path) -> Option<String> {

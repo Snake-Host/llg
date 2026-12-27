@@ -1,6 +1,6 @@
 //! Linux-specific portable Throne paths, migration, and launch helpers.
 
-use super::RunningProcess;
+use super::{ProcessIdentity, RunningProcess};
 use crate::assets::Layout;
 use std::env;
 use std::fs;
@@ -429,6 +429,89 @@ pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
     processes
 }
 
+fn parse_proc_stat(stat: &str) -> Option<(String, u64, char)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let name = stat[open + 1..close].to_string();
+    let rest = stat.get(close + 1..)?.trim();
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    if fields.len() <= 19 {
+        return None;
+    }
+    let state = fields.first()?.chars().next()?;
+    let start_time = fields[19].parse::<u64>().ok()?;
+    Some((name, start_time, state))
+}
+
+fn read_process_identity(pid: u32) -> Option<ProcessIdentity> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (name, start_time, state) = parse_proc_stat(&stat)?;
+    if state == 'Z' || state == 'X' {
+        return None;
+    }
+    Some(ProcessIdentity {
+        pid,
+        name,
+        start_time,
+    })
+}
+
+pub fn process_identity(pid: u32) -> Option<ProcessIdentity> {
+    read_process_identity(pid)
+}
+
+pub fn process_alive(identity: &ProcessIdentity) -> bool {
+    match read_process_identity(identity.pid) {
+        Some(current) => {
+            current.start_time == identity.start_time
+                && current.name.eq_ignore_ascii_case(&identity.name)
+        }
+        None => false,
+    }
+}
+
+pub fn terminate_process(identity: &ProcessIdentity) -> Result<(), String> {
+    if !process_alive(identity) {
+        return Err(format!(
+            "process {} ({}) is not running or does not match its recorded identity",
+            identity.pid, identity.name
+        ));
+    }
+    send_signal(identity.pid, libc::SIGTERM)?;
+    if wait_for_exit(&[identity.pid], Duration::from_secs(2)) {
+        return Ok(());
+    }
+    if process_alive(identity) {
+        send_signal(identity.pid, libc::SIGKILL)?;
+    }
+    if wait_for_exit(&[identity.pid], Duration::from_secs(2)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to terminate process {} ({})",
+            identity.pid, identity.name
+        ))
+    }
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to open {}: {err}", path.display()))
+}
+
+pub fn ensure_tunnel_route() -> Result<(), String> {
+    Ok(())
+}
+
 pub fn running_processes() -> Result<Vec<RunningProcess>, String> {
     Ok(collect_processes_from(Path::new("/proc")))
 }
@@ -762,6 +845,39 @@ mod tests {
         assert!(!tunnel_present_for_layout(&layout));
         assert!(prepare_throne_start(&layout).is_ok());
         assert!(lan_ipv4().is_err());
+    }
+
+    #[test]
+    fn process_identity_and_terminate_rejects_dead_or_mismatched() {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let identity = (0..100)
+            .find_map(|_| {
+                if let Some(id) = super::process_identity(pid) {
+                    Some(id)
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+            })
+            .expect("process identity");
+        assert!(super::process_alive(&identity));
+        let mut tampered = identity.clone();
+        tampered.start_time = tampered.start_time.wrapping_add(1);
+        assert!(!super::process_alive(&tampered));
+        assert!(super::terminate_process(&tampered).is_err());
+        assert!(super::process_alive(&identity));
+
+        super::terminate_process(&identity).unwrap();
+        let _ = child.wait();
+        assert!(!super::process_alive(&identity));
     }
 
 }
