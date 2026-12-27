@@ -9,7 +9,7 @@ use crate::throne_db;
 use crate::wgconfig::WgConfig;
 use eframe::egui;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -119,6 +119,9 @@ struct LlgApp {
     config: Option<WgConfig>,
     db_configured: bool,
     throne_running: bool,
+    vps_addr: Option<String>,
+    prereq_notes: Vec<String>,
+    suggested_config: Option<PathBuf>,
     busy: bool,
     message: Option<String>,
     error: Option<String>,
@@ -129,6 +132,25 @@ struct LlgApp {
 
 impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
+        let legacy = linux::legacy_throne_db_path();
+        let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
+        Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar)
+    }
+
+    fn new_with_sources(
+        layout: Layout,
+        manifest: Manifest,
+        legacy_db: Option<&Path>,
+        sidecar: Option<PathBuf>,
+    ) -> Self {
+        if !linux::throne_running() {
+            let _ = linux::migrate_legacy_db(&layout, legacy_db);
+        }
+        let suggested_config = if layout.wireguard_conf().is_file() {
+            None
+        } else {
+            sidecar.filter(|path| path.is_file())
+        };
         let mut app = Self {
             layout,
             manifest,
@@ -136,6 +158,9 @@ impl LlgApp {
             config: None,
             db_configured: false,
             throne_running: false,
+            vps_addr: None,
+            prereq_notes: Vec::new(),
+            suggested_config,
             busy: false,
             message: None,
             error: None,
@@ -159,9 +184,14 @@ impl LlgApp {
         }
         self.deps = rows;
         self.config = ops::config_summary(&self.layout);
+        self.vps_addr = self.config.as_ref().map(|wg| wg.resolve_vps_addr());
+        if self.config.is_some() {
+            self.suggested_config = None;
+        }
         self.db_configured =
             throne_db::is_configured(&linux::portable_throne_db_path(&self.layout));
         self.throne_running = linux::throne_running();
+        self.prereq_notes = linux::prerequisite_guidance();
     }
 
     fn deps_ready(&self) -> bool {
@@ -364,10 +394,29 @@ impl eframe::App for LlgApp {
                                 "Endpoint: {}:{}",
                                 wg.endpoint_host, wg.endpoint_port
                             ));
-                            ui.label(format!("VPS: {}", wg.resolve_vps_addr()));
+                            if let Some(vps) = &self.vps_addr {
+                                ui.label(format!("VPS: {vps}"));
+                            }
                         }
                         None => {
                             ui.label("No WireGuard config imported yet.");
+                        }
+                    }
+                    if self.config.is_none() {
+                        if let Some(path) = self.suggested_config.clone() {
+                            ui.label(format!(
+                                "Found wireguard.conf at {}",
+                                path.display()
+                            ));
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new("Use this wireguard.conf"),
+                                )
+                                .clicked()
+                            {
+                                self.start_worker(Action::ImportConfig(path), &ctx);
+                            }
                         }
                     }
                     if ui
@@ -399,6 +448,9 @@ impl eframe::App for LlgApp {
                         .clicked()
                     {
                         self.start_worker(Action::StartThrone, &ctx);
+                    }
+                    for note in &self.prereq_notes {
+                        ui.label(egui::RichText::new(note).small());
                     }
                 });
                 ui.add_space(8.0);
@@ -525,6 +577,47 @@ mod tests {
         assert_eq!(outcome, ActionOutcome::ConfigImported);
         let db = crate::linux::portable_throne_db_path(&layout);
         assert!(crate::throne_db::is_configured(&db));
+    }
+
+    #[test]
+    fn app_refresh_caches_vps_addr() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        fs::create_dir_all(layout.wireguard_conf().parent().unwrap()).unwrap();
+        fs::write(
+            layout.wireguard_conf(),
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
+        )
+        .unwrap();
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let app = LlgApp::new_with_sources(layout, manifest, None, None);
+        assert_eq!(app.vps_addr.as_deref(), Some("203.0.113.1"));
+    }
+
+    #[test]
+    fn new_app_migrates_legacy_db_and_discovers_sidecar_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        let legacy_db = tmp.path().join("legacy/config/throne.db");
+        fs::create_dir_all(legacy_db.parent().unwrap()).unwrap();
+        let template =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
+        fs::copy(template, &legacy_db).unwrap();
+        let sidecar = tmp.path().join("wireguard.conf");
+        fs::write(
+            &sidecar,
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
+        )
+        .unwrap();
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let app = LlgApp::new_with_sources(
+            layout.clone(),
+            manifest,
+            Some(&legacy_db),
+            Some(sidecar.clone()),
+        );
+        assert!(crate::linux::portable_throne_db_path(&layout).is_file());
+        assert_eq!(app.suggested_config.as_deref(), Some(sidecar.as_path()));
     }
 
     #[test]

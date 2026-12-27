@@ -187,6 +187,42 @@ pub fn launch_throne(layout: &Layout, throne_exe: &Path) -> Result<(), String> {
         .map_err(|err| format!("failed to start Throne ({}): {}", throne_exe.display(), err))
 }
 
+fn cap_net_admin_from_status(text: &str) -> bool {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("CapEff:") {
+            return u64::from_str_radix(rest.trim(), 16)
+                .map(|value| value & (1 << 12) != 0)
+                .unwrap_or(false);
+        }
+    }
+    false
+}
+
+fn prereq_guidance_from(tun_exists: bool, has_cap: bool) -> Vec<String> {
+    let mut messages = Vec::new();
+    if !tun_exists {
+        messages.push(
+            "TUN device (/dev/net/tun) was not found. Enable TUN support or load the tun module on your system."
+                .to_string(),
+        );
+    }
+    if !has_cap {
+        messages.push(
+            "TUN/WireGuard mode may need network permissions (CAP_NET_ADMIN). LLG does not elevate itself; if Throne cannot open the tunnel, grant the required permission for your distro."
+                .to_string(),
+        );
+    }
+    messages
+}
+
+pub fn prerequisite_guidance() -> Vec<String> {
+    let tun_exists = Path::new("/dev/net/tun").exists();
+    let has_cap = fs::read_to_string("/proc/self/status")
+        .map(|text| cap_net_admin_from_status(&text))
+        .unwrap_or(false);
+    prereq_guidance_from(tun_exists, has_cap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +298,20 @@ mod tests {
         let missing = tmp.path().join("does-not-exist.db");
         assert!(!migrate_legacy_db(&layout, Some(&missing)).unwrap());
         assert!(!portable_throne_db_path(&layout).exists());
+    }
+
+    #[test]
+    fn prerequisite_guidance_mentions_tun_and_permissions() {
+        assert!(cap_net_admin_from_status("CapEff:\t0000000000001000\n"));
+        assert!(!cap_net_admin_from_status("CapEff:\t0000000000000000\n"));
+        let missing_tun = prereq_guidance_from(false, true);
+        assert!(missing_tun.iter().any(|m| m.contains("/dev/net/tun")));
+        let no_cap = prereq_guidance_from(true, false);
+        assert!(no_cap
+            .iter()
+            .any(|m| m.contains("CAP_NET_ADMIN") || m.to_lowercase().contains("permission")));
+        assert!(no_cap.iter().all(|m| !m.contains("sudo")));
+        assert!(prereq_guidance_from(true, true).is_empty());
     }
 
     #[test]

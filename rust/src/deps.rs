@@ -271,6 +271,7 @@ pub fn extract_archive(archive_path: &Path, kind: ArchiveKind, dest: &Path) -> R
     flatten_single_top_dir(dest)
 }
 
+#[allow(dead_code)]
 pub fn try_download(
     urls: &[String],
     dest: &Path,
@@ -289,48 +290,46 @@ pub fn try_download(
     Err(format!("all download URLs failed: {last_error}"))
 }
 
-fn default_fetch(
-    component: &Component,
+fn default_fetch_url(
+    url: &str,
     dest: &Path,
     on_event: &mut dyn FnMut(InstallEvent),
 ) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err(format!("download url must use https: {url}"));
+    }
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
         .https_only(true)
         .build();
     let agent: ureq::Agent = config.into();
-    try_download(&component.urls, dest, &mut |url, out_path| {
-        if !url.starts_with("https://") {
-            return Err(format!("download url must use https: {url}"));
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|err| format!("failed to download {url}: {err}"))?;
+    let total = response.body().content_length();
+    let mut reader = response.into_body().into_reader();
+    let mut file = File::create(dest)
+        .map_err(|err| format!("failed to create {}: {}", dest.display(), err))?;
+    let mut downloaded = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|err| format!("failed while downloading {url}: {err}"))?;
+        if read == 0 {
+            break;
         }
-        let response = agent
-            .get(url)
-            .call()
-            .map_err(|err| format!("failed to download {url}: {err}"))?;
-        let total = response.body().content_length();
-        let mut reader = response.into_body().into_reader();
-        let mut file = File::create(out_path)
-            .map_err(|err| format!("failed to create {}: {}", out_path.display(), err))?;
-        let mut downloaded = 0u64;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|err| format!("failed while downloading {url}: {err}"))?;
-            if read == 0 {
-                break;
-            }
-            file.write_all(&buffer[..read])
-                .map_err(|err| format!("failed to write {}: {}", out_path.display(), err))?;
-            downloaded += read as u64;
-            on_event(InstallEvent::Downloading {
-                component: String::new(),
-                downloaded,
-                total,
-            });
-        }
-        Ok(())
-    })
+        file.write_all(&buffer[..read])
+            .map_err(|err| format!("failed to write {}: {}", dest.display(), err))?;
+        downloaded += read as u64;
+        on_event(InstallEvent::Downloading {
+            component: String::new(),
+            downloaded,
+            total,
+        });
+    }
+    Ok(())
 }
 
 pub fn install_from_archive(
@@ -425,7 +424,7 @@ pub fn ensure_installed_with_fetcher(
     layout: &Layout,
     manifest: &Manifest,
     names: &[&str],
-    fetch: &mut dyn FnMut(&Component, &Path, &mut dyn FnMut(InstallEvent)) -> Result<(), String>,
+    fetch: &mut dyn FnMut(&str, &Path, &mut dyn FnMut(InstallEvent)) -> Result<(), String>,
     on_event: &mut dyn FnMut(InstallEvent),
 ) -> Result<(), String> {
     for name in names {
@@ -435,6 +434,9 @@ pub fn ensure_installed_with_fetcher(
             .ok_or_else(|| format!("manifest has no component '{name}'"))?;
         if is_ready(layout, name, component) {
             continue;
+        }
+        if component.urls.is_empty() {
+            return Err(format!("component {name} has no download URLs"));
         }
         on_event(InstallEvent::Started {
             component: (*name).to_string(),
@@ -447,29 +449,47 @@ pub fn ensure_installed_with_fetcher(
             component.version,
             std::process::id()
         ));
-        let _ = fs::remove_file(&archive);
-        let result = (|| -> Result<(), String> {
-            {
-                let mut wrapped = |event: InstallEvent| match event {
-                    InstallEvent::Downloading {
-                        component: _,
-                        downloaded,
-                        total,
-                    } => on_event(InstallEvent::Downloading {
-                        component: (*name).to_string(),
-                        downloaded,
-                        total,
-                    }),
-                    other => on_event(other),
-                };
-                fetch(component, &archive, &mut wrapped)
-                    .map_err(|err| format!("failed to download {name}: {err}"))?;
-                install_from_archive(layout, name, component, &archive, &mut wrapped)?;
-                Ok(())
+        let mut last_error = String::new();
+        let mut installed = false;
+        for url in &component.urls {
+            if !url.starts_with("https://") {
+                last_error = format!("download url must use https: {url}");
+                continue;
             }
-        })();
-        let _ = fs::remove_file(&archive);
-        result?;
+            let _ = fs::remove_file(&archive);
+            let result = (|| -> Result<(), String> {
+                {
+                    let mut wrapped = |event: InstallEvent| match event {
+                        InstallEvent::Downloading {
+                            component: _,
+                            downloaded,
+                            total,
+                        } => on_event(InstallEvent::Downloading {
+                            component: (*name).to_string(),
+                            downloaded,
+                            total,
+                        }),
+                        other => on_event(other),
+                    };
+                    fetch(url, &archive, &mut wrapped).map_err(|err| {
+                        format!("failed to download {name} from {url}: {err}")
+                    })?;
+                    install_from_archive(layout, name, component, &archive, &mut wrapped)?;
+                    Ok(())
+                }
+            })();
+            let _ = fs::remove_file(&archive);
+            match result {
+                Ok(()) => {
+                    installed = true;
+                    break;
+                }
+                Err(err) => last_error = err,
+            }
+        }
+        if !installed {
+            return Err(format!("failed to install {name}: {last_error}"));
+        }
     }
     Ok(())
 }
@@ -484,7 +504,7 @@ pub fn ensure_installed(
         layout,
         manifest,
         names,
-        &mut |component, dest, events| default_fetch(component, dest, events),
+        &mut |url, dest, events| default_fetch_url(url, dest, events),
         on_event,
     )
 }
@@ -492,7 +512,7 @@ pub fn ensure_installed(
 pub fn update_installed_with_fetcher(
     layout: &Layout,
     manifest: &Manifest,
-    fetch: &mut dyn FnMut(&Component, &Path, &mut dyn FnMut(InstallEvent)) -> Result<(), String>,
+    fetch: &mut dyn FnMut(&str, &Path, &mut dyn FnMut(InstallEvent)) -> Result<(), String>,
     on_event: &mut dyn FnMut(InstallEvent),
 ) -> Result<Vec<String>, String> {
     let mut before = BTreeMap::new();
@@ -519,7 +539,7 @@ pub fn update_installed(
     update_installed_with_fetcher(
         layout,
         manifest,
-        &mut |component, dest, events| default_fetch(component, dest, events),
+        &mut |url, dest, events| default_fetch_url(url, dest, events),
         on_event,
     )
 }
@@ -789,6 +809,50 @@ mod tests {
     }
 
     #[test]
+    fn ensure_tries_fallback_url_when_first_hash_mismatch() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let good = tar_gz_bytes(&[("speederv2", b"good")]);
+        let mut comp = component("1.0", ArchiveKind::TarGz, &good, "speederv2");
+        comp.urls = vec![
+            "https://example.invalid/bad".to_string(),
+            "https://example.invalid/good".to_string(),
+        ];
+        let mut manifest = Manifest {
+            schema: 1,
+            components: BTreeMap::new(),
+        };
+        manifest.components.insert("speederv2".to_string(), comp);
+        let mut urls = Vec::new();
+        ensure_installed_with_fetcher(
+            &layout,
+            &manifest,
+            &["speederv2"],
+            &mut |url, dest, _| {
+                urls.push(url.to_string());
+                if url.ends_with("bad") {
+                    fs::write(dest, b"corrupt").unwrap();
+                } else {
+                    fs::write(dest, &good).unwrap();
+                }
+                Ok(())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            urls,
+            vec![
+                "https://example.invalid/bad".to_string(),
+                "https://example.invalid/good".to_string()
+            ]
+        );
+        assert!(component_dir(&layout, "speederv2", "1.0")
+            .join("speederv2")
+            .is_file());
+    }
+
+    #[test]
     fn update_returns_only_changed_components() {
         let tmp = TempDir::new().unwrap();
         let layout = layout_for(&tmp);
@@ -804,33 +868,27 @@ mod tests {
             schema: 1,
             components: BTreeMap::new(),
         };
-        manifest.components.insert(
-            "a".to_string(),
-            component("1.0", ArchiveKind::TarGz, &a_new, "a"),
-        );
-        manifest.components.insert(
-            "b".to_string(),
-            component("2.0", ArchiveKind::TarGz, &b_new, "b"),
-        );
+        let mut comp_a = component("1.0", ArchiveKind::TarGz, &a_new, "a");
+        comp_a.urls = vec!["https://example.invalid/a".to_string()];
+        let mut comp_b = component("2.0", ArchiveKind::TarGz, &b_new, "b");
+        comp_b.urls = vec!["https://example.invalid/b".to_string()];
+        manifest.components.insert("a".to_string(), comp_a);
+        manifest.components.insert("b".to_string(), comp_b);
 
         let mut fetched = Vec::new();
         let changed = update_installed_with_fetcher(
             &layout,
             &manifest,
-            &mut |comp, dest, _| {
-                fetched.push(comp.version.clone());
-                let bytes = if comp.paths == vec!["a".to_string()] {
-                    &a_new
-                } else {
-                    &b_new
-                };
+            &mut |url, dest, _| {
+                fetched.push(url.to_string());
+                let bytes = if url.ends_with("/a") { &a_new } else { &b_new };
                 fs::write(dest, bytes).unwrap();
                 Ok(())
             },
             &mut |_| {},
         )
         .unwrap();
-        assert_eq!(fetched, vec!["2.0".to_string()]);
+        assert_eq!(fetched, vec!["https://example.invalid/b".to_string()]);
         assert_eq!(changed, vec!["b".to_string()]);
         assert!(component_dir(&layout, "a", "1.0").exists());
         assert!(component_dir(&layout, "b", "2.0").exists());

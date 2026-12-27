@@ -6,7 +6,9 @@ use crate::linux;
 use crate::manifest::Manifest;
 use crate::throne_db;
 use crate::wgconfig::{self, WgConfig};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -23,26 +25,54 @@ pub fn ensure_throne_closed(running: bool) -> Result<(), String> {
     }
 }
 
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("invalid config path: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config");
+    let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let write_result = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|err| format!("failed to create {}: {}", tmp.display(), err))?;
+        file.write_all(bytes)
+            .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
+        let _ = file.sync_all();
+        drop(file);
+        assets::set_file_mode(&tmp, false, true)
+            .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
+        fs::rename(&tmp, path)
+            .map_err(|err| format!("failed to save {}: {}", path.display(), err))?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_result
+}
+
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
     let wg = wgconfig::parse_wg_config(source)?;
+    let source_bytes = fs::read(source)
+        .map_err(|err| format!("cannot read WireGuard config {}: {}", source.display(), err))?;
     let vps_addr = wg.resolve_vps_addr();
     ensure_throne_closed(linux::throne_running())?;
     assets::ensure_extracted(layout)?;
-
-    let saved = layout.wireguard_conf();
-    fs::copy(source, &saved)
-        .map_err(|err| format!("failed to save {}: {}", saved.display(), err))?;
-    assets::set_file_mode(&saved, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", saved.display(), err))?;
-
-    if let Ok(sidecar) = crate::sidecar_wg_config() {
-        let src_canonical = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
-        let sidecar_canonical =
-            fs::canonicalize(&sidecar).unwrap_or_else(|_| sidecar.clone());
-        if src_canonical != sidecar_canonical && fs::copy(source, &sidecar).is_ok() {
-            let _ = assets::set_file_mode(&sidecar, false, true);
-        }
-    }
 
     let db = linux::portable_throne_db_path(layout);
     if !db.is_file() {
@@ -59,6 +89,16 @@ pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOu
         &wg,
         &vps_addr,
     )?;
+
+    let saved = layout.wireguard_conf();
+    if !paths_equal(source, &saved) {
+        write_secret_atomic(&saved, &source_bytes)?;
+    }
+    if let Ok(sidecar) = crate::sidecar_wg_config() {
+        if !paths_equal(source, &sidecar) && !paths_equal(&saved, &sidecar) {
+            let _ = write_secret_atomic(&sidecar, &source_bytes);
+        }
+    }
     Ok(ApplyOutcome { wg, vps_addr })
 }
 
@@ -269,6 +309,39 @@ mod tests {
         assert_eq!(fs::read(&saved).unwrap(), saved_before);
         assert_eq!(fs::read(&db).unwrap(), db_before);
         assert_eq!(backup_count(db.parent().unwrap()), backups_before);
+    }
+
+    #[test]
+    fn importing_saved_config_path_does_not_truncate_it() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
+        import_wireguard_config(&layout, &source).unwrap();
+        let saved = layout.wireguard_conf();
+        let bytes = fs::read(&saved).unwrap();
+        assert!(!bytes.is_empty());
+        let outcome = import_wireguard_config(&layout, &saved).unwrap();
+        assert_eq!(outcome.wg.endpoint_port, 51820);
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn import_failure_on_foreign_db_preserves_previous_saved_config() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let saved = layout.wireguard_conf();
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, &valid_conf_text()).unwrap();
+        let before = fs::read(&saved).unwrap();
+        let db = crate::linux::portable_throne_db_path(&layout);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute("CREATE TABLE other (id INTEGER)", []).unwrap();
+        drop(conn);
+        let source = write_conf(&tmp, "new.conf", &valid_conf_text().replace("test-private-key", "new-private-key"));
+        let err = import_wireguard_config(&layout, &source).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "error was: {err}");
+        assert_eq!(fs::read(&saved).unwrap(), before);
     }
 
     #[test]

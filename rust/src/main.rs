@@ -824,6 +824,9 @@ fn print_status_linux(layout: &Layout) -> Result<(), String> {
         "Throne running: {}",
         if linux::throne_running() { "yes" } else { "no" }
     );
+    for note in linux::prerequisite_guidance() {
+        println!("Note: {note}");
+    }
     Ok(())
 }
 
@@ -909,6 +912,17 @@ fn vps_address(layout: &Layout) -> Result<String, String> {
     ))
 }
 
+fn speed_remote_arg(vps: &str, port: &str) -> String {
+    let host = vps.trim();
+    if host.starts_with('[') && host.ends_with(']') {
+        format!("{host}:{port}")
+    } else if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
     let args = if raw_args.first().map(String::as_str) == Some("extra-core") {
         &raw_args[1..]
@@ -951,9 +965,10 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
         "127.0.0.1:3333"
     };
 
+    let remote = speed_remote_arg(&vps, port);
     println!(
-        "throne-udpspeeder: client={} fec={} server={} -> {}:{}",
-        client_tier, fec, server_tier, vps, port
+        "throne-udpspeeder: client={} fec={} server={} -> {}",
+        client_tier, fec, server_tier, remote
     );
     let _ = std::io::stdout().flush();
 
@@ -964,7 +979,7 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
         .arg("-l")
         .arg(listen)
         .arg("-r")
-        .arg(format!("{vps}:{port}"))
+        .arg(&remote)
         .arg("--mode")
         .arg("1")
         .arg("-f")
@@ -1454,5 +1469,17 @@ try {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_ipv6_remote_with_brackets() {
+        assert_eq!(speed_remote_arg("2001:db8::1", "33820"), "[2001:db8::1]:33820");
+        assert_eq!(speed_remote_arg("203.0.113.10", "33820"), "203.0.113.10:33820");
+        assert_eq!(speed_remote_arg("[2001:db8::1]", "33820"), "[2001:db8::1]:33820");
     }
 }

@@ -291,47 +291,77 @@ pub fn apply_wireguard(
     write_endpoint_json(endpoint_path, vps_addr, wg)
 }
 
+fn check_configured_db(db_path: &Path) -> Result<bool, String> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| err.to_string())?;
+    let raw: String = conn
+        .query_row(
+            "SELECT outbound_json FROM profiles WHERE id = 64",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| err.to_string())?;
+    let out: serde_json::Value = serde_json::from_str(&raw).map_err(|err| err.to_string())?;
+    let has_key = out
+        .get("private_key")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let has_peers = out
+        .get("peers")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if !has_key || !has_peers {
+        return Ok(false);
+    }
+    let paths_text: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'extra_core_paths'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| err.to_string())?;
+    let paths: serde_json::Value =
+        serde_json::from_str(&paths_text).map_err(|err| err.to_string())?;
+    Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
+}
+
 pub fn is_configured(db_path: &Path) -> bool {
     if !db_path.is_file() {
         return false;
     }
-    let check = || -> Result<bool, String> {
-        let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|err| err.to_string())?;
-        let raw: String = conn
-            .query_row(
-                "SELECT outbound_json FROM profiles WHERE id = 64",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|err| err.to_string())?;
-        let out: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|err| err.to_string())?;
-        let has_key = out
-            .get("private_key")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-        let has_peers = out
-            .get("peers")
-            .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-        if !has_key || !has_peers {
-            return Ok(false);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "llg-status-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    if fs::create_dir_all(&temp_dir).is_err() {
+        return false;
+    }
+    let temp_db = temp_dir.join("throne.db");
+    let mut copied = fs::copy(db_path, &temp_db).is_ok();
+    if copied {
+        let _ = assets::set_file_mode(&temp_db, false, true);
+        for suffix in ["-wal", "-shm"] {
+            let src = with_suffix(db_path, suffix);
+            if src.is_file() && fs::copy(&src, with_suffix(&temp_db, suffix)).is_err() {
+                copied = false;
+                break;
+            }
         }
-        let paths_text: String = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'extra_core_paths'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|err| err.to_string())?;
-        let paths: serde_json::Value =
-            serde_json::from_str(&paths_text).map_err(|err| err.to_string())?;
-        Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
+    }
+    let result = if copied {
+        check_configured_db(&temp_db).unwrap_or(false)
+    } else {
+        false
     };
-    check().unwrap_or(false)
+    let _ = fs::remove_dir_all(&temp_dir);
+    result
 }
 
 #[cfg(test)]
@@ -602,6 +632,34 @@ mod tests {
         )
         .unwrap();
         assert!(is_configured(&db));
+    }
+
+    #[test]
+    fn is_configured_does_not_create_sidecars_on_wal_db() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+                .unwrap();
+        }
+        for suffix in ["-wal", "-shm"] {
+            let path = PathBuf::from(format!("{}{}", db.display(), suffix));
+            let _ = fs::remove_file(path);
+        }
+        let snapshot = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = snapshot(db.parent().unwrap());
+        assert!(!is_configured(&db));
+        assert_eq!(snapshot(db.parent().unwrap()), before);
     }
 
     #[test]
