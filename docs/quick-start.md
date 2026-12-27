@@ -24,29 +24,30 @@ You need your own WireGuard client config named `wireguard.conf`. It is not incl
 
 > **TUN / WireGuard permissions:** LLG never asks for or uses root. If Throne cannot open the tunnel, your system needs permission to manage TUN/WireGuard interfaces — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
-## Windows (current)
+## Windows (GUI, requires Administrator)
 
-1. Install [WireGuard for Windows](https://www.wireguard.com/install/) (one time).
-2. Put `llg-windows-x86_64.exe` and `wireguard.conf` in the same folder.
-3. Double-click `llg-windows-x86_64.exe` and accept the UAC prompt.
-4. In Throne: tick **Tun mode**, pick a **Server T1** tab and **C0-S1** row, then click **Start**.
-   ![Throne dark theme — start in 4 steps](../dist/images/throne-dark.png)
-5. Open CS2 or Firefox. Click **Stop** or close Throne to stop LLG.
+1. Download `llg-windows-x86_64.exe` and double-click it. Accept the **UAC** prompt — LLG opens elevated (an Administrator account is required).
+2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies portable Throne, UDPspeeder (`speederv2`), and sing-box, installs **WireGuard for Windows** automatically if it is missing, and adds scoped Windows Firewall allow rules for its components (`speederv2.exe`, `sing-box.exe`, `Throne.exe`, `ThroneCore.exe`) and WireGuard's `wireguard.exe` so Windows does not prompt on first start. Internet is needed for this first setup.
+3. Click **Import wireguard.conf...** and choose your WireGuard config.
+4. Choose your **Client (upload)** / **Server (download)** tiers under **Routing tier** (`C0..C7` / `T0..T7`, default `C0-S1`) and manage routed apps in **Applications**.
+5. Click **Start Throne**. LLG prepares the `llg-wg` kernel tunnel and launches Throne, which opens on the chosen profile and **auto-starts** it (Tun mode enabled).
+6. Open CS2 or Firefox. Click **Stop Throne** in the LLG window to close Throne and remove the tunnel service.
 
 Details: [Windows client](windows-client.md).
+
+> **Windows Administrator note:** the GUI always requests Administrator via UAC so it can manage WireGuard/kernel tunnel and install WireGuard when missing. Extra Core (`llg.exe extra-core Cx Ty`) still runs without elevation.
 
 ## Which apps use LLG?
 
 By default LLG routes **CS2** and **Firefox**. Everything else goes **Direct** (normal internet).
 
-- **Linux:** use the **Applications** section in the LLG window. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Close Throne first; LLG backs up the database before each change.
-- **Windows:** open Throne → **Routing**, edit the **LLG** routing profile, add a process-name rule for its `.exe` (for example `EscapeFromTarkov.exe`), and point it to **llg-wg (kernel backend)**.
+Use the **Applications** section in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Stop/close Throne first; LLG backs up the database before each change. (Windows system-directory processes are hidden; executable names include `.exe`.)
 
 **Quick test:** open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If it shows your VPS IP, LLG is working. A non-listed app shows your normal ISP IP.
 
 ## Choosing a tier
 
-On Linux, use the **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`, where `T1` = `S1`) dropdowns under **Routing tier**; **Start Throne** opens on that `Cx-Sy` profile and auto-starts it. On Windows, pick the `Server Ty` tab and `Cx-Sy` row in Throne.
+On both Linux and Windows, use the **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`, where `T1` = `S1`) dropdowns under **Routing tier**; **Start Throne** opens on that `Cx-Sy` profile and auto-starts it.
 
 Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload `C` and download `S` are independent; see [FEC tiers](fec-tiers.md). Higher tiers multiply traffic and can make latency worse.
 

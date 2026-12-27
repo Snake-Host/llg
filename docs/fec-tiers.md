@@ -7,7 +7,7 @@ LLG uses **FEC (Forward Error Correction)** in `speederv2` to recover from packe
 
 The two directions are **independent**. For example, `C1-S5` means Upload `C1` and Download `S5`; in Throne that is the **Server T5** tab → row **C1-S5**. (Throne labels the tabs `Server T0..T7`; the `S` number in the row name is the Download tier.)
 
-On **Linux**, pick **Client (upload)** = `Cx` and **Server (download)** = `Ty` (where `Ty` corresponds to `Sy`) in LLG's **Routing tier** dropdowns. **Start Throne** opens Throne on that `Server Ty` tab / `Cx-Sy` profile and auto-starts it; the tables below still describe the FEC values. (On Windows, choose the tab/row manually in Throne.)
+On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download)** = `Ty` (where `Ty` corresponds to `Sy`) in LLG's **Routing tier** dropdowns. **Start Throne** opens Throne on that `Server Ty` tab / `Cx-Sy` profile and auto-starts it; the tables below still describe the FEC values.
 
 `speederv2 -f x:y` means: **send `y` recovery packets for every `x` original packets**. LLG uses `x = 1`, so `1:N` sends **N recovery packets per original packet** — `0` is off, higher `N` adds more protection and more bandwidth.
 
