@@ -67,7 +67,7 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
-    import_wireguard_config_with_running(layout, source, linux::throne_running())
+    import_wireguard_config_with_running(layout, source, linux::throne_running_for_layout(layout))
 }
 
 pub(crate) fn import_wireguard_config_with_running(
@@ -112,7 +112,7 @@ pub(crate) fn import_wireguard_config_with_running(
 
 #[allow(dead_code)]
 pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
-    reset_to_defaults_with_running(layout, linux::throne_running())
+    reset_to_defaults_with_running(layout, linux::throne_running_for_layout(layout))
 }
 
 pub(crate) fn reset_to_defaults_with_running(

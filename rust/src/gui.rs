@@ -97,7 +97,7 @@ pub fn run_action(
     manifest: &Manifest,
     emit: &mut dyn FnMut(UiEvent),
 ) -> Result<ActionOutcome, String> {
-    run_action_with_running(action, layout, manifest, linux::throne_running(), emit)
+    run_action_with_running(action, layout, manifest, linux::throne_running_for_layout(layout), emit)
 }
 
 fn run_action_with_running(
@@ -146,7 +146,7 @@ impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
         let legacy = linux::legacy_throne_db_path();
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
-        let running = linux::throne_running();
+        let running = linux::throne_running_for_layout(&layout);
         Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
     }
 
@@ -204,7 +204,7 @@ impl LlgApp {
         }
         self.db_configured =
             throne_db::is_configured(&linux::portable_throne_db_path(&self.layout));
-        self.throne_running = linux::throne_running();
+        self.throne_running = linux::throne_running_for_layout(&self.layout);
         self.prereq_notes = linux::prerequisite_guidance();
     }
 
@@ -232,7 +232,7 @@ impl LlgApp {
                     manifest: None,
                 });
             };
-            let running = linux::throne_running();
+            let running = linux::throne_running_for_layout(&layout);
             match run_action_inner(action, &layout, &manifest, running, &mut emit) {
                 Ok((outcome, new_manifest)) => {
                     let _ = tx.send(WorkerMessage {

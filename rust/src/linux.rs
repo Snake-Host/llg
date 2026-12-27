@@ -146,7 +146,15 @@ pub fn migrate_legacy_db(layout: &Layout, legacy_db: Option<&Path>) -> Result<bo
     Ok(true)
 }
 
-pub fn throne_running() -> bool {
+fn cmdline_uses_data_dir(cmdline: &[u8], data_dir: &Path) -> bool {
+    let target = data_dir.to_string_lossy();
+    cmdline
+        .split(|byte| *byte == 0)
+        .filter_map(|part| std::str::from_utf8(part).ok())
+        .any(|arg| arg == target)
+}
+
+pub fn throne_running_for_data_dir(data_dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
     };
@@ -159,10 +167,17 @@ pub fn throne_running() -> bool {
         let comm = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
         let comm = comm.trim();
         if comm == "Throne" || comm == "ThroneCore" {
-            return true;
+            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            if cmdline_uses_data_dir(&cmdline, data_dir) {
+                return true;
+            }
         }
     }
     false
+}
+
+pub fn throne_running_for_layout(layout: &Layout) -> bool {
+    throne_running_for_data_dir(&portable_data_dir(layout))
 }
 
 /// Build the Throne invocation. Throne 1.4.6 supports `--data-dir <dir>` on
@@ -228,7 +243,7 @@ mod tests {
     use super::*;
     use crate::assets::Layout;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     fn layout_for(tmp: &TempDir) -> Layout {
@@ -298,6 +313,15 @@ mod tests {
         let missing = tmp.path().join("does-not-exist.db");
         assert!(!migrate_legacy_db(&layout, Some(&missing)).unwrap());
         assert!(!portable_throne_db_path(&layout).exists());
+    }
+
+    #[test]
+    fn cmdline_matches_only_same_data_dir() {
+        let dir = PathBuf::from("/tmp/llg-home/throne");
+        let other = b"/opt/Throne/Throne\0-appdata\0";
+        assert!(!cmdline_uses_data_dir(other, &dir));
+        let ours = b"/tmp/llg-home/deps/throne/1.4.6/Throne\0--data-dir\0/tmp/llg-home/throne\0";
+        assert!(cmdline_uses_data_dir(ours, &dir));
     }
 
     #[test]

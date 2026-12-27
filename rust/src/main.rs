@@ -726,7 +726,7 @@ fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> 
     }
     parse_wg_config(&source)?;
     let manifest = manifest::Manifest::embedded()?;
-    ops::ensure_throne_closed(linux::throne_running())?;
+    ops::ensure_throne_closed(linux::throne_running_for_layout(layout))?;
     let mut last_pct = None;
     ops::ensure_deps_installed(layout, &manifest, &mut |event| {
         print_install_event(event, &mut last_pct);
@@ -822,7 +822,7 @@ fn print_status_linux(layout: &Layout) -> Result<(), String> {
     );
     println!(
         "Throne running: {}",
-        if linux::throne_running() { "yes" } else { "no" }
+        if linux::throne_running_for_layout(layout) { "yes" } else { "no" }
     );
     for note in linux::prerequisite_guidance() {
         println!("Note: {note}");
