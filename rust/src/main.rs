@@ -4,7 +4,9 @@ mod gui;
 mod manifest;
 mod ops;
 mod platform;
+mod settings;
 mod throne_db;
+mod tiers;
 mod wgconfig;
 
 use assets::Layout;
