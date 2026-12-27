@@ -205,6 +205,73 @@ pub fn config_summary(layout: &Layout) -> Option<WgConfig> {
     wgconfig::parse_wg_config(&path).ok()
 }
 
+pub fn list_routed_apps(layout: &Layout) -> Result<Vec<throne_db::RoutedApp>, String> {
+    let db = linux::portable_throne_db_path(layout);
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    throne_db::list_routed_apps(&db)
+}
+
+#[allow(dead_code)]
+pub fn add_routed_app(
+    layout: &Layout,
+    name: &str,
+    kind: throne_db::AppMatchKind,
+    value: &str,
+) -> Result<(), String> {
+    add_routed_app_with_running(
+        layout,
+        name,
+        kind,
+        value,
+        linux::throne_running_for_layout(layout),
+    )
+}
+
+pub(crate) fn add_routed_app_with_running(
+    layout: &Layout,
+    name: &str,
+    kind: throne_db::AppMatchKind,
+    value: &str,
+    throne_running: bool,
+) -> Result<(), String> {
+    ensure_throne_closed(throne_running)?;
+    let db = linux::portable_throne_db_path(layout);
+    if !db.is_file() {
+        return Err(format!(
+            "Throne database not found: {}. Run setup first or use Reset to defaults.",
+            db.display()
+        ));
+    }
+    throne_db::add_routed_app(&db, name, kind, value)
+}
+
+#[allow(dead_code)]
+pub fn remove_routed_app(layout: &Layout, rule_order: i64) -> Result<(), String> {
+    remove_routed_app_with_running(
+        layout,
+        rule_order,
+        linux::throne_running_for_layout(layout),
+    )
+}
+
+pub(crate) fn remove_routed_app_with_running(
+    layout: &Layout,
+    rule_order: i64,
+    throne_running: bool,
+) -> Result<(), String> {
+    ensure_throne_closed(throne_running)?;
+    let db = linux::portable_throne_db_path(layout);
+    if !db.is_file() {
+        return Err(format!(
+            "Throne database not found: {}. Run setup first or use Reset to defaults.",
+            db.display()
+        ));
+    }
+    throne_db::remove_routed_app(&db, rule_order)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,4 +451,60 @@ mod tests {
         let err = start_throne(&layout, &manifest).unwrap_err();
         assert!(err.to_lowercase().contains("setup") || err.to_lowercase().contains("update"));
     }
+    #[test]
+    fn list_routed_apps_missing_db_is_empty() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        assert!(list_routed_apps(&layout).unwrap().is_empty());
+    }
+
+    #[test]
+    fn add_routed_app_missing_db_errors() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let err = add_routed_app_with_running(
+            &layout,
+            "Dota 2",
+            crate::throne_db::AppMatchKind::ProgramName,
+            "dota2",
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("not found"), "error was: {err}");
+    }
+
+    #[test]
+    fn app_routing_ops_flow_requires_throne_closed() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let db = crate::linux::portable_throne_db_path(&layout);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        fs::copy(template_path(), &db).unwrap();
+        let before = fs::read(&db).unwrap();
+        let err = add_routed_app_with_running(
+            &layout,
+            "Dota 2",
+            crate::throne_db::AppMatchKind::ProgramName,
+            "dota2",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Throne is running. Close it completely, then try again.");
+        assert_eq!(fs::read(&db).unwrap(), before);
+
+        add_routed_app_with_running(
+            &layout,
+            "Dota 2",
+            crate::throne_db::AppMatchKind::ProgramName,
+            "dota2",
+            false,
+        )
+        .unwrap();
+        let apps = list_routed_apps(&layout).unwrap();
+        assert!(apps.iter().any(|app| app.value == "dota2"));
+        let dota_order = apps.iter().find(|app| app.value == "dota2").unwrap().rule_order;
+        remove_routed_app_with_running(&layout, dota_order, false).unwrap();
+        assert_eq!(list_routed_apps(&layout).unwrap().len(), 2);
+    }
+
 }

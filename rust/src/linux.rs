@@ -262,7 +262,7 @@ mod tests {
     use super::*;
     use crate::assets::Layout;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     fn layout_for(tmp: &TempDir) -> Layout {

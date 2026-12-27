@@ -2,7 +2,7 @@
 
 use crate::assets;
 use crate::wgconfig::WgConfig;
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -209,30 +209,7 @@ pub fn apply_wireguard(
     wg: &WgConfig,
     vps_addr: &str,
 ) -> Result<(), String> {
-    if !db_path.is_file() {
-        return Err(format!(
-            "Throne database not found: {}. Run setup first or use Reset to defaults.",
-            db_path.display()
-        ));
-    }
-    let mut conn = Connection::open(db_path)
-        .map_err(|err| format!("cannot open Throne database {}: {err}. Use Reset to defaults.", db_path.display()))?;
-    let integrity: Result<String, rusqlite::Error> =
-        conn.query_row("PRAGMA integrity_check", [], |row| row.get(0));
-    match integrity {
-        Ok(value) if value.eq_ignore_ascii_case("ok") => {}
-        Ok(value) => {
-            return Err(format!(
-                "Throne database failed integrity check ({value}); use Reset to defaults."
-            ))
-        }
-        Err(err) => {
-            return Err(format!(
-                "Throne database is unreadable ({err}); use Reset to defaults."
-            ))
-        }
-    }
-    validate_expected_db(&conn)?;
+    let mut conn = open_valid_db(db_path)?;
     backup_db(db_path)?;
 
     let addresses_json = serde_json::to_string(&wg.address)
@@ -291,6 +268,276 @@ pub fn apply_wireguard(
     write_endpoint_json(endpoint_path, vps_addr, wg)
 }
 
+fn with_db_copy<T>(
+    db_path: &Path,
+    f: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    if !db_path.is_file() {
+        return Err(format!(
+            "Throne database not found: {}. Run setup first or use Reset to defaults.",
+            db_path.display()
+        ));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "llg-status-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    fs::create_dir_all(&temp_dir)
+        .map_err(|err| format!("failed to create {}: {}", temp_dir.display(), err))?;
+    let temp_db = temp_dir.join("throne.db");
+    let copy_result = (|| -> Result<(), String> {
+        fs::copy(db_path, &temp_db)
+            .map_err(|err| format!("failed to copy {}: {}", db_path.display(), err))?;
+        assets::set_file_mode(&temp_db, false, true).map_err(|err| {
+            format!("failed to set permissions on {}: {}", temp_db.display(), err)
+        })?;
+        for suffix in ["-wal", "-shm"] {
+            let src = with_suffix(db_path, suffix);
+            if src.is_file() {
+                fs::copy(&src, with_suffix(&temp_db, suffix))
+                    .map_err(|err| format!("failed to copy {}: {}", src.display(), err))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = copy_result {
+        let _ = fs::remove_dir_all(&temp_dir);
+        return Err(err);
+    }
+    let result = f(&temp_db);
+    let _ = fs::remove_dir_all(&temp_dir);
+    result
+}
+
+fn open_valid_db(db_path: &Path) -> Result<Connection, String> {
+    if !db_path.is_file() {
+        return Err(format!(
+            "Throne database not found: {}. Run setup first or use Reset to defaults.",
+            db_path.display()
+        ));
+    }
+    let conn = Connection::open(db_path).map_err(|err| {
+        format!(
+            "cannot open Throne database {}: {err}. Use Reset to defaults.",
+            db_path.display()
+        )
+    })?;
+    let integrity: Result<String, rusqlite::Error> =
+        conn.query_row("PRAGMA integrity_check", [], |row| row.get(0));
+    match integrity {
+        Ok(value) if value.eq_ignore_ascii_case("ok") => {}
+        Ok(value) => {
+            return Err(format!(
+                "Throne database failed integrity check ({value}); use Reset to defaults."
+            ))
+        }
+        Err(err) => {
+            return Err(format!(
+                "Throne database is unreadable ({err}); use Reset to defaults."
+            ))
+        }
+    }
+    validate_expected_db(&conn)?;
+    let fail = |detail: &str| {
+        format!("Throne database does not look like LLG's expected setup ({detail}); use Reset to defaults.")
+    };
+    let routing_tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('route_rules', 'route_profiles')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| fail(&format!("routing tables: {err}")))?;
+    if routing_tables < 2 {
+        return Err(fail("missing routing tables"));
+    }
+    let llg_route_profile: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM route_profiles WHERE id = 5",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| fail(&format!("LLG routing profile: {err}")))?;
+    if llg_route_profile < 1 {
+        return Err(fail("missing LLG routing profile"));
+    }
+    Ok(conn)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMatchKind {
+    ProgramName,
+    ExactPath,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutedApp {
+    pub rule_order: i64,
+    pub name: String,
+    pub kind: AppMatchKind,
+    pub value: String,
+}
+
+fn parse_string_array(raw: Option<&str>) -> Vec<String> {
+    let Some(text) = raw else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(|value| value.to_string()))
+            .filter(|value| !value.trim().is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn read_routed_apps(conn: &Connection) -> Result<Vec<RoutedApp>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT rule_order, name, process_name_json, process_path_json
+             FROM route_rules
+             WHERE route_profile_id = 5 AND outbound_id = 64
+               AND ((process_name_json IS NOT NULL AND process_name_json NOT IN ('', '[]', 'null'))
+                 OR (process_path_json IS NOT NULL AND process_path_json NOT IN ('', '[]', 'null')))
+             ORDER BY rule_order",
+        )
+        .map_err(|err| format!("failed to read routing rules: {err}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(|err| format!("failed to read routing rules: {err}"))?;
+    let mut apps = Vec::new();
+    for row in rows {
+        let (rule_order, name, process_name, process_path) =
+            row.map_err(|err| format!("failed to read routing rules: {err}"))?;
+        let names = parse_string_array(process_name.as_deref());
+        let paths = parse_string_array(process_path.as_deref());
+        if !names.is_empty() {
+            apps.push(RoutedApp {
+                rule_order,
+                name: name.unwrap_or_default(),
+                kind: AppMatchKind::ProgramName,
+                value: names.join(", "),
+            });
+        } else if !paths.is_empty() {
+            apps.push(RoutedApp {
+                rule_order,
+                name: name.unwrap_or_default(),
+                kind: AppMatchKind::ExactPath,
+                value: paths.join(", "),
+            });
+        }
+    }
+    Ok(apps)
+}
+
+pub fn list_routed_apps(db_path: &Path) -> Result<Vec<RoutedApp>, String> {
+    with_db_copy(db_path, |temp_db| {
+        let conn = Connection::open(temp_db)
+            .map_err(|err| format!("failed to open Throne database for reading: {err}"))?;
+        read_routed_apps(&conn)
+    })
+}
+
+pub fn add_routed_app(
+    db_path: &Path,
+    name: &str,
+    kind: AppMatchKind,
+    value: &str,
+) -> Result<(), String> {
+    let name = name.trim();
+    let value = value.trim();
+    if name.is_empty() {
+        return Err("application name cannot be empty".to_string());
+    }
+    if value.is_empty() {
+        return Err("application match value cannot be empty".to_string());
+    }
+    let mut conn = open_valid_db(db_path)?;
+    let existing = read_routed_apps(&conn)?;
+    if existing
+        .iter()
+        .any(|app| app.kind == kind && app.value.split(", ").any(|item| item == value))
+    {
+        return Err("That application is already routed.".to_string());
+    }
+    backup_db(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| format!("failed to begin database transaction: {err}"))?;
+    let next_order: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(rule_order), -1) + 1 FROM route_rules WHERE route_profile_id = 5",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to allocate rule order: {err}"))?;
+    let value_json = serde_json::to_string(&vec![value])
+        .map_err(|err| format!("failed to serialize application rule: {err}"))?;
+    match kind {
+        AppMatchKind::ProgramName => tx.execute(
+            "INSERT INTO route_rules (route_profile_id, rule_order, name, type, process_name_json, outbound_id) VALUES (5, ?1, ?2, 0, ?3, 64)",
+            params![next_order, name, value_json],
+        ),
+        AppMatchKind::ExactPath => tx.execute(
+            "INSERT INTO route_rules (route_profile_id, rule_order, name, type, process_path_json, outbound_id) VALUES (5, ?1, ?2, 0, ?3, 64)",
+            params![next_order, name, value_json],
+        ),
+    }
+    .map_err(|err| format!("failed to add application rule: {err}"))?;
+    tx.commit()
+        .map_err(|err| format!("failed to save application rule: {err}"))
+}
+
+pub fn remove_routed_app(db_path: &Path, rule_order: i64) -> Result<(), String> {
+    let mut conn = open_valid_db(db_path)?;
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT process_name_json, process_path_json FROM route_rules WHERE route_profile_id = 5 AND rule_order = ?1 AND outbound_id = 64",
+            params![rule_order],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| format!("failed to read routing rules: {err}"))?;
+    let matches = match row {
+        Some((process_name, process_path)) => {
+            !parse_string_array(process_name.as_deref()).is_empty()
+                || !parse_string_array(process_path.as_deref()).is_empty()
+        }
+        None => false,
+    };
+    if !matches {
+        return Err(format!("Routed application rule not found (order {rule_order})"));
+    }
+    backup_db(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| format!("failed to begin database transaction: {err}"))?;
+    let deleted = tx
+        .execute(
+            "DELETE FROM route_rules WHERE route_profile_id = 5 AND rule_order = ?1 AND outbound_id = 64",
+            params![rule_order],
+        )
+        .map_err(|err| format!("failed to remove application rule: {err}"))?;
+    if deleted != 1 {
+        return Err(format!("Routed application rule not found (order {rule_order})"));
+    }
+    tx.commit()
+        .map_err(|err| format!("failed to save application rule removal: {err}"))
+}
+
 fn check_configured_db(db_path: &Path) -> Result<bool, String> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|err| err.to_string())?;
@@ -331,37 +578,7 @@ pub fn is_configured(db_path: &Path) -> bool {
     if !db_path.is_file() {
         return false;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let temp_dir = std::env::temp_dir().join(format!(
-        "llg-status-{}-{}",
-        std::process::id(),
-        nanos
-    ));
-    if fs::create_dir_all(&temp_dir).is_err() {
-        return false;
-    }
-    let temp_db = temp_dir.join("throne.db");
-    let mut copied = fs::copy(db_path, &temp_db).is_ok();
-    if copied {
-        let _ = assets::set_file_mode(&temp_db, false, true);
-        for suffix in ["-wal", "-shm"] {
-            let src = with_suffix(db_path, suffix);
-            if src.is_file() && fs::copy(&src, with_suffix(&temp_db, suffix)).is_err() {
-                copied = false;
-                break;
-            }
-        }
-    }
-    let result = if copied {
-        check_configured_db(&temp_db).unwrap_or(false)
-    } else {
-        false
-    };
-    let _ = fs::remove_dir_all(&temp_dir);
-    result
+    with_db_copy(db_path, |temp_db| check_configured_db(temp_db)).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -683,4 +900,233 @@ mod tests {
         assert!(!shm.exists());
         assert!(!journal.exists());
     }
+    fn dir_snapshot(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn rule_row(db: &Path, rule_order: i64) -> (i64, String, Option<String>, Option<String>, String) {
+        let conn = Connection::open(db).unwrap();
+        conn.query_row(
+            "SELECT type, name, process_name_json, process_path_json, outbound_id FROM route_rules WHERE route_profile_id = 5 AND rule_order = ?1",
+            [rule_order],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get::<_, i64>(4)?.to_string())),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn list_routed_apps_lists_defaults() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let apps = list_routed_apps(&db).unwrap();
+        assert_eq!(
+            apps,
+            vec![
+                RoutedApp {
+                    rule_order: 0,
+                    name: "CS2".to_string(),
+                    kind: AppMatchKind::ProgramName,
+                    value: "cs2".to_string(),
+                },
+                RoutedApp {
+                    rule_order: 1,
+                    name: "Firefox".to_string(),
+                    kind: AppMatchKind::ProgramName,
+                    value: "firefox".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn list_skips_empty_or_malformed_json_rules() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 10, 'BadJson', 'not-json', 64)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 11, 'EmptyName', '[]', 64)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_path_json, outbound_id) VALUES (5, 12, 'EmptyPath', '[]', 64)",
+                [],
+            )
+            .unwrap();
+        }
+        let apps = list_routed_apps(&db).unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "CS2");
+        assert_eq!(apps[1].name, "Firefox");
+        add_routed_app(&db, "Dota 2", AppMatchKind::ProgramName, "dota2").unwrap();
+        assert!(list_routed_apps(&db).unwrap().iter().any(|app| app.value == "dota2"));
+    }
+
+    #[test]
+    fn add_routed_app_program_name() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let backups_before = backup_files(db.parent().unwrap()).len();
+        add_routed_app(&db, " Dota 2 ", AppMatchKind::ProgramName, " dota2 ").unwrap();
+        let apps = list_routed_apps(&db).unwrap();
+        let added = apps.iter().find(|app| app.name == "Dota 2").unwrap();
+        assert_eq!(added.rule_order, 2);
+        assert_eq!(added.kind, AppMatchKind::ProgramName);
+        assert_eq!(added.value, "dota2");
+        let (rule_type, name, process_name, process_path, outbound) = rule_row(&db, 2);
+        assert_eq!(rule_type, 0);
+        assert_eq!(name, "Dota 2");
+        assert_eq!(process_name.as_deref(), Some("[\"dota2\"]"));
+        assert!(process_path.is_none() || process_path.as_deref() == Some(""));
+        assert_eq!(outbound, "64");
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups_before + 1);
+    }
+
+    #[test]
+    fn add_routed_app_exact_path() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        add_routed_app(&db, "My App", AppMatchKind::ExactPath, "/opt/My App/run").unwrap();
+        let apps = list_routed_apps(&db).unwrap();
+        let added = apps.iter().find(|app| app.name == "My App").unwrap();
+        assert_eq!(added.kind, AppMatchKind::ExactPath);
+        assert_eq!(added.value, "/opt/My App/run");
+        let (_, _, process_name, process_path, outbound) = rule_row(&db, added.rule_order);
+        assert!(process_name.is_none() || process_name.as_deref() == Some(""));
+        assert_eq!(process_path.as_deref(), Some("[\"/opt/My App/run\"]"));
+        assert_eq!(outbound, "64");
+    }
+
+    #[test]
+    fn app_routing_preserves_custom_rules_and_other_profiles() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, domain_json, outbound_id) VALUES (5, 50, 'Custom', '[\"example.com\"]', 64)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (1, 0, 'Other', '[\"other\"]', -1)",
+                [],
+            )
+            .unwrap();
+        }
+        add_routed_app(&db, "Dota 2", AppMatchKind::ProgramName, "dota2").unwrap();
+        let added = list_routed_apps(&db)
+            .unwrap()
+            .into_iter()
+            .find(|app| app.value == "dota2")
+            .unwrap();
+        remove_routed_app(&db, added.rule_order).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let custom: i64 = conn
+            .query_row("SELECT count(*) FROM route_rules WHERE name = 'Custom' AND route_profile_id = 5", [], |r| r.get(0))
+            .unwrap();
+        let other: i64 = conn
+            .query_row("SELECT count(*) FROM route_rules WHERE name = 'Other' AND route_profile_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(custom, 1);
+        assert_eq!(other, 1);
+    }
+
+    #[test]
+    fn add_rejects_duplicates_and_invalid_input() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = add_routed_app(&db, "CS2 again", AppMatchKind::ProgramName, "cs2").unwrap_err();
+        assert!(err.contains("already routed"), "error was: {err}");
+        assert!(add_routed_app(&db, "  ", AppMatchKind::ProgramName, "x").is_err());
+        assert!(add_routed_app(&db, "X", AppMatchKind::ProgramName, " ").is_err());
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+
+        add_routed_app(&db, "My App", AppMatchKind::ExactPath, "/opt/app").unwrap();
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = add_routed_app(&db, "Dup Path", AppMatchKind::ExactPath, "/opt/app").unwrap_err();
+        assert!(err.contains("already routed"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+    }
+
+    #[test]
+    fn remove_deletes_only_target_and_errors_when_missing() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let backups = backup_files(db.parent().unwrap()).len();
+        remove_routed_app(&db, 0).unwrap();
+        let apps = list_routed_apps(&db).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "Firefox");
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups + 1);
+
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = remove_routed_app(&db, 99).unwrap_err();
+        assert!(err.contains("not found"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+    }
+
+    #[test]
+    fn list_and_mutate_reject_foreign_or_corrupt_db() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM route_profiles WHERE id = 5", []).unwrap();
+        }
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = add_routed_app(&db, "Dota 2", AppMatchKind::ProgramName, "dota2").unwrap_err();
+        assert!(err.contains("Reset to defaults"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+
+        let corrupt = tmp.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a database").unwrap();
+        let before = fs::read(&corrupt).unwrap();
+        assert!(list_routed_apps(&corrupt).is_err());
+        assert!(add_routed_app(&corrupt, "X", AppMatchKind::ProgramName, "x").is_err());
+        assert_eq!(fs::read(&corrupt).unwrap(), before);
+
+        let missing = tmp.path().join("missing.db");
+        assert!(list_routed_apps(&missing).unwrap_err().contains("not found"));
+    }
+
+    #[test]
+    fn list_routed_apps_wal_readonly() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+                .unwrap();
+        }
+        for suffix in ["-wal", "-shm"] {
+            let _ = fs::remove_file(PathBuf::from(format!("{}{}", db.display(), suffix)));
+        }
+        let before = dir_snapshot(db.parent().unwrap());
+        assert_eq!(list_routed_apps(&db).unwrap().len(), 2);
+        assert_eq!(dir_snapshot(db.parent().unwrap()), before);
+    }
+
 }
