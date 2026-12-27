@@ -199,7 +199,7 @@ pub fn throne_running_for_layout(layout: &Layout) -> bool {
     throne_running_for_data_dir(&portable_data_dir(layout))
 }
 
-/// Build the Throne invocation. The GUI build of Throne 1.4.6 uses
+/// Build the Throne invocation. The GUI build of Throne 1.4.7 uses
 /// `-appdata <dir>` to keep its config/DB under LLG's stable portable data
 /// directory instead of `~/.config/Throne` (headless uses `--data-dir`).
 pub fn throne_command(layout: &Layout, throne_exe: &Path) -> Command {
@@ -339,7 +339,7 @@ mod tests {
         let dir = PathBuf::from("/tmp/llg-home/throne");
         let other = b"/opt/Throne/Throne\0-appdata\0";
         assert!(!cmdline_uses_data_dir(other, &dir));
-        let ours = b"/tmp/llg-home/deps/throne/1.4.6/Throne\0--data-dir\0/tmp/llg-home/throne\0";
+        let ours = b"/tmp/llg-home/deps/throne/1.4.7/Throne\0--data-dir\0/tmp/llg-home/throne\0";
         assert!(cmdline_uses_data_dir(ours, &dir));
     }
 
@@ -361,7 +361,7 @@ mod tests {
     fn throne_command_uses_portable_data() {
         let tmp = TempDir::new().unwrap();
         let layout = layout_for(&tmp);
-        let exe = tmp.path().join("deps/throne/1.4.6/Throne");
+        let exe = tmp.path().join("deps/throne/1.4.7/Throne");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"bin").unwrap();
         let cmd = throne_command(&layout, &exe);

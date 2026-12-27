@@ -2,11 +2,11 @@
   "schema": 1,
   "components": {
     "throne": {
-      "version": "1.4.6",
+      "version": "1.4.7",
       "urls": [
-        "https://github.com/throneproj/Throne/releases/download/1.4.6/Throne-1.4.6-linux-amd64.zip"
+        "https://github.com/throneproj/Throne/releases/download/1.4.7/Throne-1.4.7-linux-amd64.zip"
       ],
-      "sha256": "81e1a25e84c465d98e614368a60b8cf2ed226368e171120701cdf12beab7d4b4",
+      "sha256": "d249827be0b4636e80bd34a063d51c74fc1f71b775328893f957d473f034e442",
       "archive": "zip",
       "paths": ["Throne", "ThroneCore"]
     },
