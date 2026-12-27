@@ -261,7 +261,7 @@ impl LlgApp {
     fn candidate_already_routed(&self, kind: AppMatchKind, value: &str) -> bool {
         self.routed_apps
             .iter()
-            .any(|app| app.kind == kind && app.value.split(", ").any(|item| item == value))
+            .any(|app| app.kind == kind && app.values.iter().any(|item| item == value))
     }
 
     fn deps_ready(&self) -> bool {
@@ -1170,6 +1170,27 @@ mod tests {
             app.tier_selection,
             crate::throne_db::TierSelection { client: 3, server: 5 }
         );
+    }
+
+    #[test]
+    fn candidate_duplicate_check_uses_exact_values() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        copy_template_db(&layout);
+        ops::add_routed_app_with_running(
+            &layout,
+            "Game",
+            crate::throne_db::AppMatchKind::ExactPath,
+            "/opt/My Games, Inc/game",
+            false,
+        )
+        .unwrap();
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
+        let kind = crate::throne_db::AppMatchKind::ExactPath;
+        assert!(app.candidate_already_routed(kind, "/opt/My Games, Inc/game"));
+        assert!(!app.candidate_already_routed(kind, "/opt/My Games"));
+        assert!(!app.candidate_already_routed(kind, "/opt/Inc/game"));
     }
 
 }

@@ -315,19 +315,7 @@ fn with_db_copy<T>(
     result
 }
 
-fn open_valid_db(db_path: &Path) -> Result<Connection, String> {
-    if !db_path.is_file() {
-        return Err(format!(
-            "Throne database not found: {}. Run setup first or use Reset to defaults.",
-            db_path.display()
-        ));
-    }
-    let conn = Connection::open(db_path).map_err(|err| {
-        format!(
-            "cannot open Throne database {}: {err}. Use Reset to defaults.",
-            db_path.display()
-        )
-    })?;
+fn validate_connection(conn: &Connection) -> Result<(), String> {
     let integrity: Result<String, rusqlite::Error> =
         conn.query_row("PRAGMA integrity_check", [], |row| row.get(0));
     match integrity {
@@ -343,19 +331,28 @@ fn open_valid_db(db_path: &Path) -> Result<Connection, String> {
             ))
         }
     }
-    validate_expected_db(&conn)?;
+    validate_expected_db(conn)?;
     let fail = |detail: &str| {
         format!("Throne database does not look like LLG's expected setup ({detail}); use Reset to defaults.")
     };
-    let routing_tables: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('route_rules', 'route_profiles')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| fail(&format!("routing tables: {err}")))?;
-    if routing_tables < 2 {
-        return Err(fail("missing routing tables"));
+    for (label, query) in [
+        (
+            "profiles",
+            "SELECT id, type, gid, outbound_json FROM profiles LIMIT 1",
+        ),
+        ("groups", "SELECT id, name FROM groups LIMIT 1"),
+        (
+            "route_profiles",
+            "SELECT id, name, default_outbound_id FROM route_profiles LIMIT 1",
+        ),
+        (
+            "route_rules",
+            "SELECT route_profile_id, rule_order, name, type, process_name_json, process_path_json, outbound_id FROM route_rules LIMIT 1",
+        ),
+        ("settings", "SELECT key, value FROM settings LIMIT 1"),
+    ] {
+        conn.prepare(query)
+            .map_err(|err| fail(&format!("{label} schema: {err}")))?;
     }
     let llg_route_profile: i64 = conn
         .query_row(
@@ -367,6 +364,35 @@ fn open_valid_db(db_path: &Path) -> Result<Connection, String> {
     if llg_route_profile < 1 {
         return Err(fail("missing LLG routing profile"));
     }
+    Ok(())
+}
+
+fn open_valid_db(db_path: &Path) -> Result<Connection, String> {
+    if !db_path.is_file() {
+        return Err(format!(
+            "Throne database not found: {}. Run setup first or use Reset to defaults.",
+            db_path.display()
+        ));
+    }
+    let conn = Connection::open(db_path).map_err(|err| {
+        format!(
+            "cannot open Throne database {}: {err}. Use Reset to defaults.",
+            db_path.display()
+        )
+    })?;
+    validate_connection(&conn)?;
+    Ok(conn)
+}
+
+fn open_read_valid_db(db_path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| {
+            format!(
+                "cannot open Throne database {}: {err}. Use Reset to defaults.",
+                db_path.display()
+            )
+        })?;
+    validate_connection(&conn)?;
     Ok(conn)
 }
 
@@ -382,6 +408,7 @@ pub struct RoutedApp {
     pub name: String,
     pub kind: AppMatchKind,
     pub value: String,
+    pub values: Vec<String>,
 }
 
 fn parse_string_array(raw: Option<&str>) -> Vec<String> {
@@ -431,6 +458,7 @@ fn read_routed_apps(conn: &Connection) -> Result<Vec<RoutedApp>, String> {
                 name: name.unwrap_or_default(),
                 kind: AppMatchKind::ProgramName,
                 value: names.join(", "),
+                values: names,
             });
         } else if !paths.is_empty() {
             apps.push(RoutedApp {
@@ -438,6 +466,7 @@ fn read_routed_apps(conn: &Connection) -> Result<Vec<RoutedApp>, String> {
                 name: name.unwrap_or_default(),
                 kind: AppMatchKind::ExactPath,
                 value: paths.join(", "),
+                values: paths,
             });
         }
     }
@@ -446,10 +475,34 @@ fn read_routed_apps(conn: &Connection) -> Result<Vec<RoutedApp>, String> {
 
 pub fn list_routed_apps(db_path: &Path) -> Result<Vec<RoutedApp>, String> {
     with_db_copy(db_path, |temp_db| {
-        let conn = Connection::open(temp_db)
-            .map_err(|err| format!("failed to open Throne database for reading: {err}"))?;
+        let conn = open_read_valid_db(temp_db)?;
         read_routed_apps(&conn)
     })
+}
+
+fn existing_app_values(conn: &Connection, kind: AppMatchKind) -> Result<Vec<String>, String> {
+    let sql = match kind {
+        AppMatchKind::ProgramName => {
+            "SELECT process_name_json FROM route_rules WHERE route_profile_id = 5 AND outbound_id = 64 AND process_name_json IS NOT NULL AND process_name_json NOT IN ('', '[]', 'null')"
+        }
+        AppMatchKind::ExactPath => {
+            "SELECT process_path_json FROM route_rules WHERE route_profile_id = 5 AND outbound_id = 64 AND process_path_json IS NOT NULL AND process_path_json NOT IN ('', '[]', 'null')"
+        }
+    };
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|err| format!("failed to read routing rules: {err}"))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, Option<String>>(0))
+        .map_err(|err| format!("failed to read routing rules: {err}"))?;
+    let mut values = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|err| format!("failed to read routing rules: {err}"))?;
+        for value in parse_string_array(raw.as_deref()) {
+            values.push(value.trim().to_string());
+        }
+    }
+    Ok(values)
 }
 
 pub fn add_routed_app(
@@ -467,11 +520,8 @@ pub fn add_routed_app(
         return Err("application match value cannot be empty".to_string());
     }
     let mut conn = open_valid_db(db_path)?;
-    let existing = read_routed_apps(&conn)?;
-    if existing
-        .iter()
-        .any(|app| app.kind == kind && app.value.split(", ").any(|item| item == value))
-    {
+    let existing = existing_app_values(&conn, kind)?;
+    if existing.iter().any(|item| item == value) {
         return Err("That application is already routed.".to_string());
     }
     backup_db(db_path)?;
@@ -619,8 +669,7 @@ fn parse_extra_core_tier(args: &str) -> Option<(u8, u8)> {
 
 pub fn get_tier_selection(db_path: &Path) -> Result<Option<TierSelection>, String> {
     with_db_copy(db_path, |temp_db| {
-        let conn = Connection::open(temp_db)
-            .map_err(|err| format!("failed to open Throne database for reading: {err}"))?;
+        let conn = open_read_valid_db(temp_db)?;
         let group_text: Option<String> = conn
             .query_row(
                 "SELECT value FROM settings WHERE key = 'current_group'",
@@ -1089,12 +1138,14 @@ mod tests {
                     name: "CS2".to_string(),
                     kind: AppMatchKind::ProgramName,
                     value: "cs2".to_string(),
+                    values: vec!["cs2".to_string()],
                 },
                 RoutedApp {
                     rule_order: 1,
                     name: "Firefox".to_string(),
                     kind: AppMatchKind::ProgramName,
                     value: "firefox".to_string(),
+                    values: vec!["firefox".to_string()],
                 },
             ]
         );
@@ -1395,6 +1446,71 @@ mod tests {
         let before = dir_snapshot(db.parent().unwrap());
         assert_eq!(get_tier_selection(&db).unwrap(), None);
         assert_eq!(dir_snapshot(db.parent().unwrap()), before);
+    }
+
+    #[test]
+    fn add_routed_app_comma_space_values_are_not_split() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let path = "/home/u/My Games, Inc/game";
+        add_routed_app(&db, "Game", AppMatchKind::ExactPath, path).unwrap();
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = add_routed_app(&db, "Dup", AppMatchKind::ExactPath, path).unwrap_err();
+        assert!(err.contains("already routed"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+        add_routed_app(&db, "Prefix", AppMatchKind::ExactPath, "/home/u/My Games").unwrap();
+        add_routed_app(&db, "Suffix", AppMatchKind::ExactPath, "/home/u/My Games, Inc/game2").unwrap();
+
+        add_routed_app(&db, "Comma Prog", AppMatchKind::ProgramName, "foo, bar").unwrap();
+        assert!(add_routed_app(&db, "Comma Dup", AppMatchKind::ProgramName, "foo, bar")
+            .unwrap_err()
+            .contains("already routed"));
+        add_routed_app(&db, "Foo Prog", AppMatchKind::ProgramName, "foo").unwrap();
+    }
+
+    #[test]
+    fn list_and_mutate_reject_foreign_or_corrupt_db_strict() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM route_profiles WHERE id = 5", []).unwrap();
+        }
+        let bytes = fs::read(&db).unwrap();
+        let backups = backup_files(db.parent().unwrap()).len();
+        let err = list_routed_apps(&db).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "list error was: {err}");
+        let err = remove_routed_app(&db, 0).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "remove error was: {err}");
+        let err = add_routed_app(&db, "Dota 2", AppMatchKind::ProgramName, "dota2").unwrap_err();
+        assert!(err.contains("Reset to defaults"), "add error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), bytes);
+        assert_eq!(backup_files(db.parent().unwrap()).len(), backups);
+
+        let corrupt = tmp.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a database").unwrap();
+        let before = fs::read(&corrupt).unwrap();
+        let err = list_routed_apps(&corrupt).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "corrupt list error was: {err}");
+        let err = remove_routed_app(&corrupt, 0).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "corrupt remove error was: {err}");
+        assert!(add_routed_app(&corrupt, "X", AppMatchKind::ProgramName, "x").is_err());
+        assert_eq!(fs::read(&corrupt).unwrap(), before);
+    }
+
+    #[test]
+    fn tier_ops_reject_corrupt_db() {
+        let tmp = TempDir::new().unwrap();
+        let corrupt = tmp.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a database").unwrap();
+        let before = fs::read(&corrupt).unwrap();
+        let err = get_tier_selection(&corrupt).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "get error was: {err}");
+        let err = set_tier_selection(&corrupt, TierSelection { client: 1, server: 2 }).unwrap_err();
+        assert!(err.contains("Reset to defaults"), "set error was: {err}");
+        assert_eq!(fs::read(&corrupt).unwrap(), before);
     }
 
 }
