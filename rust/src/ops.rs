@@ -120,7 +120,45 @@ pub(crate) fn migrate_legacy_db_and_repair(
 }
 
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
-    import_wireguard_config_with_running(layout, source, platform::throne_running_for_layout(layout))
+    let wg = wgconfig::parse_wg_config(source)?;
+    let source_bytes = fs::read(source)
+        .map_err(|err| format!("cannot read WireGuard config {}: {}", source.display(), err))?;
+    let vps_addr = wg.resolve_vps_addr();
+    assets::ensure_extracted(layout)?;
+    let saved = layout.wireguard_conf();
+    fs::create_dir_all(&layout.config_dir)
+        .map_err(|err| format!("failed to create {}: {}", layout.config_dir.display(), err))?;
+    if !paths_equal(source, &saved) {
+        write_secret_atomic(&saved, &source_bytes)?;
+    }
+    if let Ok(sidecar) = crate::sidecar_wg_config() {
+        if !paths_equal(source, &sidecar) && !paths_equal(&saved, &sidecar) {
+            let _ = write_secret_atomic(&sidecar, &source_bytes);
+        }
+    }
+    Ok(ApplyOutcome { wg, vps_addr })
+}
+
+pub fn reset_settings(layout: &Layout) -> Result<Option<PathBuf>, String> {
+    let path = crate::settings::settings_path(layout);
+    let backup = if path.is_file() {
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let mut backup = crate::settings::settings_path(layout)
+            .with_file_name(format!("llg-settings.json.backup-{stamp}"));
+        let mut counter = 1;
+        while backup.exists() && counter < 1000 {
+            backup = crate::settings::settings_path(layout)
+                .with_file_name(format!("llg-settings.json.backup-{stamp}-{counter}"));
+            counter += 1;
+        }
+        fs::copy(&path, &backup)
+            .map_err(|err| format!("failed to back up {}: {}", path.display(), err))?;
+        Some(backup)
+    } else {
+        None
+    };
+    crate::settings::save_settings(layout, &crate::settings::default_settings())?;
+    Ok(backup)
 }
 
 pub(crate) fn import_wireguard_config_with_running(

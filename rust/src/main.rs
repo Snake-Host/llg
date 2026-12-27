@@ -19,8 +19,12 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use crate::engine::Engine;
+use crate::logging::LogLevel;
 use wgconfig::parse_wg_config;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -74,46 +78,82 @@ fn quote_cmd_arg(arg: &str) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CliCommand {
+    Help,
+    Version,
+    Gui,
+    Setup(Option<PathBuf>),
+    Run,
+    Stop,
+    Status,
+    DiagnosticsExport(Option<PathBuf>),
+}
+
+pub fn parse_cli_command(args: &[String]) -> Result<CliCommand, String> {
+    match args {
+        [] => Ok(CliCommand::Gui),
+        [one] if matches!(one.as_str(), "-h" | "--help" | "help") => Ok(CliCommand::Help),
+        [one] if matches!(one.as_str(), "-V" | "--version" | "version") => Ok(CliCommand::Version),
+        [first, rest @ ..] if first == "setup" => {
+            let path = parse_setup_args(rest)?;
+            Ok(CliCommand::Setup(path.map(PathBuf::from)))
+        }
+        [one] if one == "run" => Ok(CliCommand::Run),
+        [one] if one == "stop" => Ok(CliCommand::Stop),
+        [one] if one == "status" => Ok(CliCommand::Status),
+        [first, second] if first == "diagnostics" && second == "export" => {
+            Ok(CliCommand::DiagnosticsExport(None))
+        }
+        [first, second, path] if first == "diagnostics" && second == "export" => {
+            Ok(CliCommand::DiagnosticsExport(Some(PathBuf::from(path))))
+        }
+        [first, ..] if first == "extra-core" => Err(
+            "`extra-core` has been removed; LLG now manages sing-box, speederv2, and WireGuard itself."
+                .to_string(),
+        ),
+        [first, ..] => Err(format!(
+            "unknown command '{first}'. Run 'llg --help' for usage."
+        )),
+    }
+}
+
 fn run_cli() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(first) = args.first() {
-        match first.as_str() {
-            "-h" | "--help" | "help" => {
-                print_help();
-                return Ok(());
-            }
-            "-V" | "--version" | "version" => {
-                println!("llg {} ({})", VERSION, env::consts::OS);
-                return Ok(());
-            }
-            _ => {}
+    let command = parse_cli_command(&args)?;
+    match &command {
+        CliCommand::Help => {
+            print_help();
+            return Ok(());
         }
+        CliCommand::Version => {
+            println!("llg {} ({})", VERSION, env::consts::OS);
+            return Ok(());
+        }
+        _ => {}
     }
 
     let layout = Layout::new(assets::default_home());
+    let log_level = env::var("LLG_LOG")
+        .ok()
+        .and_then(|value| LogLevel::parse(&value))
+        .unwrap_or(LogLevel::Info);
+    let _log_guard = logging::init_logging(&layout, log_level)?;
 
-    if is_extra_core_invocation(&args) {
-        #[cfg(target_os = "windows")]
-        hide_own_console_if_standalone();
-        return extra_core(&layout, &args);
-    }
-
-    if args.is_empty() {
-        #[cfg(target_os = "windows")]
-        {
-            hide_own_console_if_standalone();
-            if !win::is_admin() {
-                win::elevate_self("")?;
-                return Ok(());
+    match command {
+        CliCommand::Gui => {
+            #[cfg(target_os = "windows")]
+            {
+                hide_own_console_if_standalone();
+                if !win::is_admin() {
+                    win::elevate_self("")?;
+                    return Ok(());
+                }
             }
+            assets::ensure_extracted(&layout)?;
+            gui::run(layout)
         }
-        assets::ensure_extracted(&layout)?;
-        return gui::run(layout);
-    }
-
-    match args[0].as_str() {
-        "setup" => {
-            let wg_arg = parse_setup_args(&args[1..])?;
+        CliCommand::Setup(wg_config) => {
             #[cfg(target_os = "windows")]
             {
                 if !win::is_admin() {
@@ -126,9 +166,9 @@ fn run_cli() -> Result<(), String> {
                     return Ok(());
                 }
             }
-            setup_cli(&layout, wg_arg.as_deref())
+            setup_cli(&layout, wg_config.as_deref())
         }
-        "run" => {
+        CliCommand::Run => {
             #[cfg(target_os = "windows")]
             {
                 if !win::is_admin() {
@@ -136,13 +176,34 @@ fn run_cli() -> Result<(), String> {
                     return Ok(());
                 }
             }
-            run_client(&layout)
+            run_engine_cli(&layout)
         }
-        "status" => print_status(&layout),
-        "extra-core" => extra_core(&layout, &args[1..]),
-        other => Err(format!(
-            "unknown command '{other}'. Run 'llg --help' for usage."
-        )),
+        CliCommand::Stop => {
+            #[cfg(target_os = "windows")]
+            {
+                if !win::is_admin() {
+                    win::elevate_self("stop")?;
+                    return Ok(());
+                }
+            }
+            crate::engine::stop_external(&layout)?;
+            println!("LLG stopped.");
+            Ok(())
+        }
+        CliCommand::Status => print_status(&layout),
+        CliCommand::DiagnosticsExport(destination) => {
+            let manifest = manifest::Manifest::embedded()?;
+            let current = settings::load_settings(&layout)?;
+            let path = crate::diagnostics::export_diagnostics(
+                &layout,
+                &manifest,
+                &current,
+                destination.as_deref(),
+            )?;
+            println!("Diagnostics exported: {}", path.display());
+            Ok(())
+        }
+        CliCommand::Help | CliCommand::Version => Ok(()),
     }
 }
 
@@ -152,23 +213,21 @@ fn print_help() {
 
 Usage:
   llg                            Open the LLG app (Windows requests Administrator via UAC)
-  llg setup [--wg-config PATH]   Install dependencies and apply WireGuard config
-  llg run                        Ensure the tunnel and start Throne (auto-starts selected tier)
-  llg status                     Show dependency, config, and Throne state (read-only)
-  llg extra-core Cx Ty           Extra Core launcher (also: llg Cx Ty)
+  llg setup [--wg-config PATH]   Install dependencies and import a WireGuard config
+  llg run                        Start LLG in the foreground (Ctrl+C stops it)
+  llg stop                       Stop the running LLG components and tunnel
+  llg status                     Show dependency, config, settings, and running state
+  llg diagnostics export [PATH]  Write a redacted diagnostics zip
   llg --help | --version
 
-With no arguments, llg opens the LLG GUI. Linux needs a graphical session (use
-`llg setup` then `llg run` headless). Windows self-elevates via UAC; Extra Core
-runs without elevation so Throne can start it.
-Linux downloads portable Throne, speederv2, and sing-box into LLG_HOME/deps;
-Windows additionally installs WireGuard for Windows automatically when missing.
+With no arguments, llg opens the LLG GUI. Linux needs a graphical session for the GUI.
+Windows checks for Administrator and self-elevates via UAC for GUI/run/setup/stop.
+LLG downloads singleton runtime dependencies (sing-box, speederv2, and WireGuard for
+Windows) into LLG_HOME/deps.
 
 Environment:
   LLG_HOME          Override LLG's data directory.
-  UDPSPEEDER_VPS_ADDR  Override the VPS address used by the Extra Core.
-  THRONE_DATA_DIR   Override Throne's portable data directory.
-  XDG_CONFIG_HOME   Linux: base directory for legacy Throne config discovery."
+  LLG_LOG           Log level: error, warn, info, debug, trace."
     );
 }
 
@@ -179,32 +238,6 @@ fn parse_setup_args(args: &[String]) -> Result<Option<String>, String> {
         [path] if !path.starts_with('-') => Ok(Some(path.clone())),
         _ => Err("usage: llg setup [--wg-config PATH]".to_string()),
     }
-}
-
-fn is_tier_char(value: &str, prefix: char) -> bool {
-    let bytes = value.as_bytes();
-    value.len() == 2
-        && value.starts_with(prefix)
-        && (b'0'..=b'7').contains(&bytes[1])
-}
-
-fn is_extra_core_invocation(args: &[String]) -> bool {
-    if args.is_empty() {
-        return false;
-    }
-    if args[0] == "extra-core" {
-        return true;
-    }
-    if args.len() == 1 && (is_tier_char(&args[0], 'C') || is_tier_char(&args[0], 'T')) {
-        return true;
-    }
-    if args.len() == 2
-        && (is_tier_char(&args[0], 'C') || is_tier_char(&args[0], 'T'))
-        && is_tier_char(&args[1], 'T')
-    {
-        return true;
-    }
-    false
 }
 
 fn sidecar_wg_config() -> Result<PathBuf, String> {
@@ -250,9 +283,9 @@ fn print_install_event(event: deps::InstallEvent, last_pct: &mut Option<u64>) {
     }
 }
 
-fn setup_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
+fn setup_cli(layout: &Layout, wg_arg: Option<&std::path::Path>) -> Result<(), String> {
     let source = match wg_arg {
-        Some(path) => PathBuf::from(path),
+        Some(path) => path.to_path_buf(),
         None => sidecar_wg_config()?,
     };
     if !source.is_file() {
@@ -263,21 +296,14 @@ fn setup_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
     }
     parse_wg_config(&source)?;
     let manifest = manifest::Manifest::embedded()?;
-    let running = platform::throne_running_for_layout(layout);
-    ops::ensure_throne_closed(running)?;
-    ops::ensure_legacy_migration_allowed(layout, running)?;
     let mut last_pct = None;
     ops::ensure_deps_installed(layout, &manifest, &mut |event| {
         print_install_event(event, &mut last_pct);
     })?;
-    let outcome = ops::import_wireguard_config(layout, &source).map_err(|err| {
-        if err.contains("Reset to defaults") {
-            format!("{err} Open the LLG app and use Reset to defaults.")
-        } else {
-            err
-        }
-    })?;
-    let db = platform::portable_throne_db_path(layout);
+    let outcome = ops::import_wireguard_config(layout, &source)?;
+    if !settings::settings_path(layout).is_file() {
+        settings::save_settings(layout, &settings::default_settings())?;
+    }
     println!();
     println!("LLG {} setup complete.", env::consts::OS);
     println!("WireGuard config: {}", layout.wireguard_conf().display());
@@ -287,19 +313,41 @@ fn setup_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
         outcome.wg.endpoint_host, outcome.wg.endpoint_port, outcome.vps_addr
     );
     println!("MTU: {}  Keepalive: {}s", outcome.wg.mtu, outcome.wg.keepalive);
-    println!("Throne database: {}", db.display());
+    println!("Settings: {}", settings::settings_path(layout).display());
     println!("Dependencies: {}", deps::deps_root(layout).display());
+    println!("Logs: {}", logging::log_dir(layout).display());
     println!();
     println!("Next steps:");
-    println!("  1. Run `llg` to open the LLG app, then click Start Throne, or run `llg run`.");
-    println!("  2. Throne opens on the selected tier and auto-starts it; click Stop Throne to stop.");
+    println!("  1. Run `llg` to open the LLG app and click Start LLG, or run `llg run`.");
+    println!("  2. Use `llg stop` or Ctrl+C to stop; `llg diagnostics export` writes a redacted report.");
     Ok(())
 }
 
-fn run_client(layout: &Layout) -> Result<(), String> {
+fn run_engine_cli(layout: &Layout) -> Result<(), String> {
     let manifest = manifest::Manifest::embedded()?;
-    ops::start_throne(layout, &manifest)?;
-    println!("Throne started.");
+    if !settings::settings_path(layout).is_file() {
+        settings::save_settings(layout, &settings::default_settings())?;
+    }
+    let engine = Arc::new(Engine::new(layout.clone())?);
+    let report = engine.start(&manifest)?;
+    for stage in &report.stages {
+        println!("  {}: {} ms ({})", stage.stage, stage.duration_ms, if stage.ok { "ok" } else { "failed" });
+    }
+    println!(
+        "LLG running C{}-T{} with {} routed app(s). Press Ctrl+C to stop.",
+        report.tier.client, report.tier.server, report.apps
+    );
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let flag = stop_flag.clone();
+    ctrlc::set_handler(move || {
+        flag.store(true, Ordering::SeqCst);
+    })
+    .map_err(|err| format!("failed to install Ctrl+C handler: {err}"))?;
+    while !stop_flag.load(Ordering::SeqCst) && engine.is_running() {
+        thread::sleep(Duration::from_millis(250));
+    }
+    engine.stop()?;
+    println!("LLG stopped.");
     Ok(())
 }
 
@@ -338,281 +386,33 @@ fn print_status(layout: &Layout) -> Result<(), String> {
         );
         println!("WireGuard MTU: {}  keepalive: {}", wg.mtu, wg.keepalive);
     }
-    let db = platform::portable_throne_db_path(layout);
-    println!(
-        "Throne database: {} ({})",
-        db.display(),
-        if ops::config_summary(layout).is_some() && throne_db::is_configured(&db) {
-            "configured"
-        } else if db.is_file() {
-            "not configured"
-        } else {
-            "missing"
+    match settings::load_settings(layout) {
+        Ok(current) => {
+            println!("Settings: {}", settings::settings_path(layout).display());
+            println!("Tier: C{} / T{}", current.tier.client, current.tier.server);
+            println!("Routed applications: {}", current.apps.len());
+            for app in &current.apps {
+                let kind = match app.match_kind {
+                    settings::AppMatch::ProgramName => "program name",
+                    settings::AppMatch::ExactPath => "path",
+                };
+                println!("  - {} ({}): {}", app.name, kind, app.value);
+            }
         }
-    );
-    match platform::throne_running_for_status(layout) {
-        Ok(true) => println!("Throne running: yes"),
-        Ok(false) => println!("Throne running: no"),
-        Err(err) => println!("Throne running: unknown ({err})"),
+        Err(err) => println!("Settings: error ({err})"),
     }
-    #[cfg(target_os = "windows")]
-    match platform::tunnel_present_checked(layout) {
-        Ok(true) => println!("Tunnel service llg-wg: present"),
-        Ok(false) => println!("Tunnel service llg-wg: absent"),
-        Err(err) => println!("Tunnel service llg-wg: unknown ({err})"),
+    match crate::engine::status_external(layout) {
+        Ok(status) => {
+            println!("LLG running: {}", if status.running { "yes" } else { "no" });
+            println!("Supervisor alive: {}", if status.supervisor_alive { "yes" } else { "no" });
+            println!("Component processes alive: {}", status.children_alive);
+            println!("Tunnel service llg-wg: {}", if status.tunnel_present { "present" } else { "absent" });
+        }
+        Err(err) => println!("LLG running: unknown ({err})"),
     }
+    println!("Logs: {}", logging::log_dir(layout).display());
     for note in platform::prerequisite_guidance() {
         println!("Note: {note}");
-    }
-    Ok(())
-}
-
-fn normalize_client_tier(value: &str) -> Option<String> {
-    if is_tier_char(value, 'C') {
-        Some(value.to_string())
-    } else if is_tier_char(value, 'T') {
-        Some(format!("C{}", &value[1..]))
-    } else {
-        None
-    }
-}
-
-fn parse_tiers(args: &[String]) -> Result<(String, String), String> {
-    let usage = || {
-        "usage: llg extra-core <client-tier C0..C7> <server-tier T0..T7> (or llg Cx Ty)"
-            .to_string()
-    };
-    match args {
-        [one] => {
-            let client = normalize_client_tier(one).ok_or_else(usage)?;
-            let server = format!("T{}", &client[1..]);
-            Ok((client, server))
-        }
-        [client_arg, server_arg] => {
-            let client = normalize_client_tier(client_arg).ok_or_else(usage)?;
-            if !is_tier_char(server_arg, 'T') {
-                return Err(usage());
-            }
-            Ok((client, server_arg.clone()))
-        }
-        _ => Err(usage()),
-    }
-}
-
-fn client_fec(tier: &str) -> Option<&'static str> {
-    match tier {
-        "C0" => Some("1:0"),
-        "C1" => Some("1:1"),
-        "C2" => Some("1:5"),
-        "C3" => Some("1:10"),
-        "C4" => Some("1:20"),
-        "C5" => Some("1:50"),
-        "C6" => Some("1:100"),
-        "C7" => Some("1:200"),
-        _ => None,
-    }
-}
-
-fn server_port(tier: &str) -> Option<&'static str> {
-    match tier {
-        "T0" => Some("33820"),
-        "T1" => Some("33821"),
-        "T2" => Some("33822"),
-        "T3" => Some("33823"),
-        "T4" => Some("33824"),
-        "T5" => Some("33825"),
-        "T6" => Some("33826"),
-        "T7" => Some("33827"),
-        _ => None,
-    }
-}
-
-fn vps_address(layout: &Layout) -> Result<String, String> {
-    if let Ok(value) = env::var("UDPSPEEDER_VPS_ADDR") {
-        if !value.trim().is_empty() {
-            return Ok(value);
-        }
-    }
-    let endpoint_path = layout.endpoint_json();
-    if let Ok(text) = fs::read_to_string(&endpoint_path) {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(addr) = value.get("vps_addr").and_then(|entry| entry.as_str()) {
-                if !addr.is_empty() {
-                    return Ok(addr.to_string());
-                }
-            }
-        }
-    }
-    Err(format!(
-        "VPS address is not configured: run `llg setup --wg-config PATH` first or set UDPSPEEDER_VPS_ADDR (expected {})",
-        endpoint_path.display()
-    ))
-}
-
-fn speed_remote_arg(vps: &str, port: &str) -> String {
-    let host = vps.trim();
-    if host.starts_with('[') && host.ends_with(']') {
-        format!("{host}:{port}")
-    } else if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
-    let args = if raw_args.first().map(String::as_str) == Some("extra-core") {
-        &raw_args[1..]
-    } else {
-        raw_args
-    };
-    let (client_tier, server_tier) = parse_tiers(args)?;
-
-    assets::ensure_extracted(layout)?;
-
-    let (speed_path, sing_path) = {
-        let missing = || "missing speederv2/sing-box; run `llg setup` or open the LLG app".to_string();
-        let manifest = manifest::Manifest::embedded()?;
-        let speed = deps::component_primary_exe(layout, &manifest, "speederv2")
-            .ok_or_else(missing)?;
-        let sing = deps::component_primary_exe(layout, &manifest, "sing-box")
-            .ok_or_else(missing)?;
-        (speed, sing)
-    };
-    let config_path = layout.dummy_socks_json();
-    if !config_path.is_file() {
-        return Err(format!("missing config: {}", config_path.display()));
-    }
-
-    let fec = client_fec(&client_tier).ok_or_else(|| "invalid client tier".to_string())?;
-    let port = server_port(&server_tier).ok_or_else(|| "invalid server tier".to_string())?;
-    let vps = vps_address(layout)?;
-    let listen = if cfg!(windows) {
-        "0.0.0.0:3333"
-    } else {
-        "127.0.0.1:3333"
-    };
-
-    let remote = speed_remote_arg(&vps, port);
-    println!(
-        "throne-udpspeeder: client={} fec={} server={} -> {}",
-        client_tier, fec, server_tier, remote
-    );
-    let _ = std::io::stdout().flush();
-
-    let mut speed_cmd = Command::new(&speed_path);
-    speed_cmd
-        .current_dir(&layout.platform_dir)
-        .arg("-c")
-        .arg("-l")
-        .arg(listen)
-        .arg("-r")
-        .arg(&remote)
-        .arg("--mode")
-        .arg("1")
-        .arg("-f")
-        .arg(fec)
-        .arg("--disable-obscure")
-        .arg("--mtu")
-        .arg("1480")
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-
-    let mut sing_cmd = Command::new(&sing_path);
-    sing_cmd
-        .current_dir(&layout.platform_dir)
-        .arg("run")
-        .arg("-c")
-        .arg(&config_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-
-    #[cfg(target_os = "windows")]
-    let job = {
-        win::hide_console(&mut speed_cmd);
-        win::hide_console(&mut sing_cmd);
-        win::Job::new_kill_on_close()
-            .ok_or_else(|| "failed to create Windows Job object for Extra Core".to_string())?
-    };
-
-    #[cfg(target_os = "linux")]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        speed_cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-        sing_cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-
-    let mut speed = speed_cmd
-        .spawn()
-        .map_err(|err| format!("failed to start speederv2: {err}"))?;
-
-    #[cfg(target_os = "windows")]
-    if !job.assign(&speed) {
-        let _ = speed.kill();
-        let _ = speed.wait();
-        return Err("failed to assign speederv2 to the Windows Job object".to_string());
-    }
-
-    let mut sing = match sing_cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            let _ = speed.kill();
-            let _ = speed.wait();
-            return Err(format!("failed to start sing-box: {err}"));
-        }
-    };
-
-    #[cfg(target_os = "windows")]
-    if !job.assign(&sing) {
-        let _ = sing.kill();
-        let _ = sing.wait();
-        let _ = speed.kill();
-        let _ = speed.wait();
-        return Err("failed to assign sing-box to the Windows Job object".to_string());
-    }
-
-    let mut speed_exited = false;
-    let mut sing_exited = false;
-    loop {
-        if !speed_exited {
-            if speed
-                .try_wait()
-                .map_err(|err| format!("failed waiting for speederv2: {err}"))?
-                .is_some()
-            {
-                speed_exited = true;
-            }
-        }
-        if !sing_exited {
-            if sing
-                .try_wait()
-                .map_err(|err| format!("failed waiting for sing-box: {err}"))?
-                .is_some()
-            {
-                sing_exited = true;
-            }
-        }
-        if speed_exited || sing_exited {
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-
-    if !speed_exited {
-        let _ = speed.kill();
-        let _ = speed.wait();
-    }
-    if !sing_exited {
-        let _ = sing.kill();
-        let _ = sing.wait();
     }
     Ok(())
 }
@@ -983,8 +783,39 @@ mod tests {
 
     #[test]
     fn formats_ipv6_remote_with_brackets() {
-        assert_eq!(speed_remote_arg("2001:db8::1", "33820"), "[2001:db8::1]:33820");
-        assert_eq!(speed_remote_arg("203.0.113.10", "33820"), "203.0.113.10:33820");
-        assert_eq!(speed_remote_arg("[2001:db8::1]", "33820"), "[2001:db8::1]:33820");
+        assert_eq!(tiers::remote_addr("2001:db8::1", 33820), "[2001:db8::1]:33820");
+        assert_eq!(tiers::remote_addr("203.0.113.10", 33820), "203.0.113.10:33820");
+        assert_eq!(tiers::remote_addr("[2001:db8::1]", 33820), "[2001:db8::1]:33820");
+    }
+}
+
+#[cfg(test)]
+mod cli_overhaul_tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_command_accepts_new_commands_and_rejects_extra_core() {
+        assert_eq!(parse_cli_command(&[]).unwrap(), CliCommand::Gui);
+        assert_eq!(
+            parse_cli_command(&["diagnostics".to_string(), "export".to_string()]).unwrap(),
+            CliCommand::DiagnosticsExport(None)
+        );
+        assert_eq!(
+            parse_cli_command(&[
+                "diagnostics".to_string(),
+                "export".to_string(),
+                "out.zip".to_string()
+            ])
+            .unwrap(),
+            CliCommand::DiagnosticsExport(Some(PathBuf::from("out.zip")))
+        );
+        assert!(parse_cli_command(&["extra-core".to_string(), "C3".to_string()]).is_err());
+        assert!(parse_cli_command(&["C3".to_string(), "T5".to_string()]).is_err());
+        assert_eq!(
+            parse_cli_command(&["setup".to_string(), "--wg-config".to_string(), "x.conf".to_string()])
+                .unwrap(),
+            CliCommand::Setup(Some(PathBuf::from("x.conf")))
+        );
+        assert_eq!(parse_cli_command(&["stop".to_string()]).unwrap(), CliCommand::Stop);
     }
 }

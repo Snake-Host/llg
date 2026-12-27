@@ -2,16 +2,20 @@
 
 use crate::assets::Layout;
 use crate::deps;
-use crate::platform;
+use crate::diagnostics;
+use crate::engine::{Engine, EngineStatus, StageTiming};
+use crate::logging;
 use crate::manifest::{self, Manifest};
 use crate::ops;
-use crate::throne_db::{self, AppMatchKind, RoutedApp, TierSelection};
+use crate::platform;
+use crate::settings::{self, AppMatch, RoutedApp, Settings, Tier};
 use crate::wgconfig::WgConfig;
 use eframe::egui;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,19 +42,20 @@ pub fn require_display(display: Option<&str>, wayland: Option<&str>) -> Result<(
 pub enum Action {
     InstallMissing,
     UpdateDependencies,
-    StartThrone,
-    StopThrone,
+    StartEngine,
+    StopEngine,
     ImportConfig(PathBuf),
     ResetToDefaults,
     AddApp {
         name: String,
-        kind: AppMatchKind,
+        kind: AppMatch,
         value: String,
     },
     RemoveApp {
-        rule_order: i64,
+        index: usize,
     },
-    SetTier(TierSelection),
+    SetTier(Tier),
+    ExportDiagnostics(Option<PathBuf>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,28 +69,37 @@ pub enum UiEvent {
 pub enum ActionOutcome {
     DepsInstalled,
     DepsUpdated(Vec<String>),
-    ThroneStarted,
-    ThroneStopped,
+    EngineStarted(Vec<StageTiming>),
+    EngineStopped,
     ConfigImported,
     ResetDone,
     AppAdded,
     AppRemoved,
     TierSet,
+    DiagnosticsExported(PathBuf),
 }
 
-fn run_action_inner(
+fn ensure_not_running(engine: &Engine) -> Result<(), String> {
+    if engine.is_running() {
+        Err("LLG is running. Stop LLG before changing settings.".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn run_action_inner(
     action: Action,
     layout: &Layout,
     manifest: &Manifest,
-    throne_running: bool,
+    engine: &Arc<Engine>,
     emit: &mut dyn FnMut(UiEvent),
-) -> Result<(ActionOutcome, Option<Manifest>), String> {
+) -> Result<ActionOutcome, String> {
     match action {
         Action::InstallMissing => {
             ops::ensure_deps_installed(layout, manifest, &mut |event| {
                 emit(UiEvent::Install(event))
             })?;
-            Ok((ActionOutcome::DepsInstalled, None))
+            Ok(ActionOutcome::DepsInstalled)
         }
         Action::UpdateDependencies => {
             let remote = Manifest::fetch(manifest::REMOTE_MANIFEST_URL).map_err(|err| {
@@ -94,58 +108,77 @@ fn run_action_inner(
             let changed = ops::update_dependencies(layout, &remote, &mut |event| {
                 emit(UiEvent::Install(event))
             })?;
-            Ok((ActionOutcome::DepsUpdated(changed), Some(remote)))
+            Ok(ActionOutcome::DepsUpdated(changed))
         }
-        Action::StartThrone => {
-            ops::start_throne(layout, manifest)?;
-            Ok((ActionOutcome::ThroneStarted, None))
+        Action::StartEngine => {
+            if engine.is_running() {
+                return Err("LLG is already running.".to_string());
+            }
+            let report = engine.start(manifest)?;
+            Ok(ActionOutcome::EngineStarted(report.stages))
         }
-        Action::StopThrone => {
-            ops::stop_throne(layout)?;
-            Ok((ActionOutcome::ThroneStopped, None))
+        Action::StopEngine => {
+            engine.stop()?;
+            Ok(ActionOutcome::EngineStopped)
         }
         Action::ImportConfig(path) => {
-            ops::import_wireguard_config_with_running(layout, &path, throne_running)?;
-            Ok((ActionOutcome::ConfigImported, None))
+            ensure_not_running(engine)?;
+            ops::import_wireguard_config(layout, &path)?;
+            Ok(ActionOutcome::ConfigImported)
         }
         Action::ResetToDefaults => {
-            ops::reset_to_defaults_with_running(layout, throne_running)?;
-            Ok((ActionOutcome::ResetDone, None))
+            ensure_not_running(engine)?;
+            ops::reset_settings(layout)?;
+            Ok(ActionOutcome::ResetDone)
         }
         Action::AddApp { name, kind, value } => {
-            ops::add_routed_app_with_running(layout, &name, kind, &value, throne_running)?;
-            Ok((ActionOutcome::AppAdded, None))
+            ensure_not_running(engine)?;
+            let mut current = settings::load_settings(layout)?;
+            let name = name.trim().to_string();
+            let value = value.trim().to_string();
+            if name.is_empty() || value.is_empty() {
+                return Err("application name and match value cannot be empty".to_string());
+            }
+            if current
+                .apps
+                .iter()
+                .any(|app| app.match_kind == kind && app.value == value)
+            {
+                return Err("That application is already routed.".to_string());
+            }
+            current.apps.push(RoutedApp {
+                name,
+                match_kind: kind,
+                value,
+            });
+            settings::save_settings(layout, &current)?;
+            Ok(ActionOutcome::AppAdded)
         }
-        Action::RemoveApp { rule_order } => {
-            ops::remove_routed_app_with_running(layout, rule_order, throne_running)?;
-            Ok((ActionOutcome::AppRemoved, None))
+        Action::RemoveApp { index } => {
+            ensure_not_running(engine)?;
+            let mut current = settings::load_settings(layout)?;
+            if index >= current.apps.len() {
+                return Err("application is no longer in the list".to_string());
+            }
+            current.apps.remove(index);
+            settings::save_settings(layout, &current)?;
+            Ok(ActionOutcome::AppRemoved)
         }
-        Action::SetTier(selection) => {
-            ops::set_tier_selection_with_running(layout, selection, throne_running)?;
-            Ok((ActionOutcome::TierSet, None))
+        Action::SetTier(tier) => {
+            ensure_not_running(engine)?;
+            tier.validate()?;
+            let mut current = settings::load_settings(layout)?;
+            current.tier = tier;
+            settings::save_settings(layout, &current)?;
+            Ok(ActionOutcome::TierSet)
+        }
+        Action::ExportDiagnostics(destination) => {
+            let current = settings::load_settings(layout)?;
+            let path =
+                diagnostics::export_diagnostics(layout, manifest, &current, destination.as_deref())?;
+            Ok(ActionOutcome::DiagnosticsExported(path))
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn run_action(
-    action: Action,
-    layout: &Layout,
-    manifest: &Manifest,
-    emit: &mut dyn FnMut(UiEvent),
-) -> Result<ActionOutcome, String> {
-    run_action_with_running(action, layout, manifest, platform::throne_running_for_layout(layout), emit)
-}
-
-fn run_action_with_running(
-    action: Action,
-    layout: &Layout,
-    manifest: &Manifest,
-    throne_running: bool,
-    emit: &mut dyn FnMut(UiEvent),
-) -> Result<ActionOutcome, String> {
-    run_action_inner(action, layout, manifest, throne_running, emit)
-        .map(|(outcome, _)| outcome)
 }
 
 #[derive(Clone)]
@@ -156,92 +189,42 @@ struct DepRow {
     ready: bool,
 }
 
-struct WorkerMessage {
-    event: UiEvent,
-    manifest: Option<Manifest>,
+enum WorkerMessage {
+    Progress(String),
+    Finished(ActionOutcome),
+    Failed(String),
 }
 
 struct LlgApp {
     layout: Layout,
     manifest: Manifest,
+    engine: Arc<Engine>,
     deps: Vec<DepRow>,
     config: Option<WgConfig>,
-    db_configured: bool,
-    throne_running: bool,
-    tunnel_present: bool,
+    settings: Settings,
+    engine_status: EngineStatus,
     vps_addr: Option<String>,
     prereq_notes: Vec<String>,
     suggested_config: Option<PathBuf>,
-    routed_apps: Vec<RoutedApp>,
-    tier_selection: TierSelection,
     add_dialog_open: bool,
     process_list: Vec<platform::RunningProcess>,
     process_search: String,
     selected_process: Option<usize>,
     browsed_path: Option<PathBuf>,
-    match_kind: AppMatchKind,
+    match_kind: AppMatch,
     busy: bool,
     message: Option<String>,
     error: Option<String>,
     progress: Option<String>,
     pending_reset_confirmation: bool,
-    last_throne_check: Option<Instant>,
-    state_rx: Option<mpsc::Receiver<(bool, bool)>>,
+    last_state_check: Option<Instant>,
+    state_rx: Option<mpsc::Receiver<EngineStatus>>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
 }
 
 impl LlgApp {
-    fn new(layout: Layout, manifest: Manifest) -> Self {
-        let legacy = platform::legacy_throne_db_path(&layout);
+    fn new(layout: Layout, manifest: Manifest, engine: Arc<Engine>) -> Self {
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
-        let running = platform::throne_running_for_layout(&layout) || platform::any_throne_running();
-        Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
-    }
-
-    fn new_with_sources(
-        layout: Layout,
-        manifest: Manifest,
-        legacy_db: Option<&Path>,
-        sidecar: Option<PathBuf>,
-        throne_running: bool,
-    ) -> Self {
-        let mut migration_error = None;
-        if !throne_running {
-            if let Some(legacy_db) = legacy_db {
-                if !platform::portable_throne_db_path(&layout).is_file() {
-                    match platform::migrate_legacy_db(&layout, Some(legacy_db)) {
-                        Ok(true) => {
-                            let saved = layout.wireguard_conf();
-                            if saved.is_file() {
-                                match crate::wgconfig::parse_wg_config(&saved) {
-                                    Ok(wg) => {
-                                        let vps_addr = wg.resolve_vps_addr();
-                                        if let Err(err) =
-                                            throne_db::apply_config(&layout, &wg, &vps_addr)
-                                        {
-                                            migration_error = Some(format!(
-                                                "Migrated the old Throne database, but could not repair it from the saved WireGuard config: {err}"
-                                            ));
-                                        }
-                                    }
-                                    Err(err) => {
-                                        migration_error = Some(format!(
-                                            "Migrated the old Throne database, but the saved WireGuard config is invalid: {err}"
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(err) => {
-                            migration_error = Some(format!(
-                                "Could not migrate the old Throne database: {err}"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
         let suggested_config = if layout.wireguard_conf().is_file() {
             None
         } else {
@@ -250,28 +233,31 @@ impl LlgApp {
         let mut app = Self {
             layout,
             manifest,
+            engine,
             deps: Vec::new(),
             config: None,
-            db_configured: false,
-            throne_running: false,
-            tunnel_present: false,
+            settings: settings::default_settings(),
+            engine_status: EngineStatus {
+                running: false,
+                supervisor_alive: true,
+                children_alive: 0,
+                tunnel_present: false,
+            },
             vps_addr: None,
             prereq_notes: Vec::new(),
             suggested_config,
-            routed_apps: Vec::new(),
-            tier_selection: TierSelection { client: 0, server: 1 },
             add_dialog_open: false,
             process_list: Vec::new(),
             process_search: String::new(),
             selected_process: None,
             browsed_path: None,
-            match_kind: AppMatchKind::ProgramName,
+            match_kind: AppMatch::ProgramName,
             busy: false,
             message: None,
-            error: migration_error,
+            error: None,
             progress: None,
             pending_reset_confirmation: false,
-            last_throne_check: None,
+            last_state_check: None,
             state_rx: None,
             worker_rx: None,
         };
@@ -295,69 +281,59 @@ impl LlgApp {
         if self.config.is_some() {
             self.suggested_config = None;
         }
-        self.db_configured =
-            throne_db::is_configured(&platform::portable_throne_db_path(&self.layout));
-        self.throne_running = platform::throne_running_for_layout(&self.layout);
-        self.tunnel_present = platform::tunnel_present_for_layout(&self.layout);
+        match settings::load_settings(&self.layout) {
+            Ok(settings) => self.settings = settings,
+            Err(err) => self.error = Some(err),
+        }
+        self.engine_status = self.engine.status();
         self.prereq_notes = platform::prerequisite_guidance();
-        self.routed_apps = ops::list_routed_apps(&self.layout).unwrap_or_default();
-        self.tier_selection = ops::get_tier_selection(&self.layout)
-            .ok()
-            .flatten()
-            .unwrap_or(TierSelection { client: 0, server: 1 });
     }
 
     fn can_edit_routing(&self) -> bool {
-        !self.busy && !self.throne_running && !self.tunnel_present && self.db_configured
+        !self.busy && !self.engine_status.running
     }
 
-    fn apply_throne_state(&mut self, running: bool, tunnel: bool) {
-        if running != self.throne_running || tunnel != self.tunnel_present {
-            self.throne_running = running;
-            self.tunnel_present = tunnel;
-            if !running && !tunnel {
-                self.refresh();
-            }
+    fn apply_engine_status(&mut self, status: EngineStatus) {
+        let was_running = self.engine_status.running;
+        self.engine_status = status;
+        if was_running && !self.engine_status.running {
+            self.refresh();
         }
     }
 
-    fn poll_throne_state(&mut self, ctx: &egui::Context) {
+    fn poll_engine_state(&mut self, ctx: &egui::Context) {
         if self.state_rx.is_none() {
             if self.busy {
                 return;
             }
             let now = Instant::now();
-            if !should_poll_throne(self.last_throne_check, now) {
+            if !should_poll_engine(self.last_state_check, now) {
                 return;
             }
-            self.last_throne_check = Some(now);
-            let (tx, rx) = mpsc::channel::<(bool, bool)>();
-            let layout = self.layout.clone();
+            self.last_state_check = Some(now);
+            let (tx, rx) = mpsc::channel::<EngineStatus>();
+            let engine = self.engine.clone();
             let ctx = ctx.clone();
             thread::spawn(move || {
-                let running = platform::throne_running_for_layout(&layout);
-                let tunnel = platform::tunnel_present_for_layout(&layout);
-                let _ = tx.send((running, tunnel));
+                let _ = tx.send(engine.status());
                 ctx.request_repaint();
             });
             self.state_rx = Some(rx);
         }
         let received = match self.state_rx.as_ref() {
             Some(rx) => match rx.try_recv() {
-                Ok(state) => Some(Ok(state)),
+                Ok(status) => Some(Ok(status)),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err(())),
             },
             None => None,
         };
         match received {
-            Some(Ok((running, tunnel))) => {
+            Some(Ok(status)) => {
                 self.state_rx = None;
-                self.apply_throne_state(running, tunnel);
+                self.apply_engine_status(status);
             }
-            Some(Err(())) => {
-                self.state_rx = None;
-            }
+            Some(Err(())) => self.state_rx = None,
             None => {}
         }
     }
@@ -372,10 +348,11 @@ impl LlgApp {
         }
     }
 
-    fn candidate_already_routed(&self, kind: AppMatchKind, value: &str) -> bool {
-        self.routed_apps
+    fn candidate_already_routed(&self, kind: AppMatch, value: &str) -> bool {
+        self.settings
+            .apps
             .iter()
-            .any(|app| app.kind == kind && app.values.iter().any(|item| item == value))
+            .any(|app| app.match_kind == kind && app.value == value)
     }
 
     fn deps_ready(&self) -> bool {
@@ -393,43 +370,26 @@ impl LlgApp {
         let (tx, rx) = mpsc::channel::<WorkerMessage>();
         let layout = self.layout.clone();
         let manifest = self.manifest.clone();
-        let ctx = ctx.clone();
-        let needs_running_check = matches!(
-            &action,
-            Action::ImportConfig(_)
-                | Action::ResetToDefaults
-                | Action::AddApp { .. }
-                | Action::RemoveApp { .. }
-                | Action::SetTier(_)
-        );
+        let engine = self.engine.clone();
+        let ctx_worker = ctx.clone();
         thread::spawn(move || {
-            let emit_tx = tx.clone();
-            let mut emit = |event: UiEvent| {
-                let _ = emit_tx.send(WorkerMessage {
-                    event,
-                    manifest: None,
-                });
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx_worker.clone();
+            let mut emit = move |event: UiEvent| {
+                if let UiEvent::Install(install) = event {
+                    let _ = progress_tx.send(WorkerMessage::Progress(describe_install_event(&install)));
+                    progress_ctx.request_repaint();
+                }
             };
-            let running = if needs_running_check {
-                platform::throne_running_for_layout(&layout)
-            } else {
-                false
-            };
-            match run_action_inner(action, &layout, &manifest, running, &mut emit) {
-                Ok((outcome, new_manifest)) => {
-                    let _ = tx.send(WorkerMessage {
-                        event: UiEvent::Finished(outcome),
-                        manifest: new_manifest,
-                    });
+            match run_action_inner(action, &layout, &manifest, &engine, &mut emit) {
+                Ok(outcome) => {
+                    let _ = tx.send(WorkerMessage::Finished(outcome));
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerMessage {
-                        event: UiEvent::Failed(err),
-                        manifest: None,
-                    });
+                    let _ = tx.send(WorkerMessage::Failed(err));
                 }
             }
-            ctx.request_repaint();
+            ctx_worker.request_repaint();
         });
         self.worker_rx = Some(rx);
     }
@@ -454,65 +414,10 @@ impl LlgApp {
             None => (Vec::new(), false),
         };
         for message in messages {
-            match message.event {
-                UiEvent::Install(event) => {
-                    self.progress = Some(describe_install_event(&event));
-                    if matches!(event, deps::InstallEvent::Done { .. }) {
-                        self.refresh();
-                    }
-                }
-                UiEvent::Finished(outcome) => {
-                    self.busy = false;
-                    self.worker_rx = None;
-                    self.progress = None;
-                    if let Some(manifest) = message.manifest {
-                        self.manifest = manifest;
-                    }
-                    let state_only = matches!(
-                        &outcome,
-                        ActionOutcome::ThroneStarted | ActionOutcome::ThroneStopped
-                    );
-                    let refreshed_for_tier = matches!(&outcome, ActionOutcome::TierSet);
-                    if refreshed_for_tier {
-                        self.refresh();
-                    }
-                    if matches!(&outcome, ActionOutcome::ThroneStarted) {
-                        self.throne_running = true;
-                        self.tunnel_present = true;
-                        self.last_throne_check = None;
-                    } else if matches!(&outcome, ActionOutcome::ThroneStopped) {
-                        self.throne_running = false;
-                        self.tunnel_present = false;
-                        self.last_throne_check = None;
-                    }
-                    self.message = Some(match outcome {
-                        ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
-                        ActionOutcome::DepsUpdated(changed) if changed.is_empty() => {
-                            "Everything is up to date.".to_string()
-                        }
-                        ActionOutcome::DepsUpdated(changed) => {
-                            format!("Updated: {}.", changed.join(", "))
-                        }
-                        ActionOutcome::ThroneStarted => "Throne started.".to_string(),
-                        ActionOutcome::ThroneStopped => "Throne stopped.".to_string(),
-                        ActionOutcome::ConfigImported => {
-                            "WireGuard config imported.".to_string()
-                        }
-                        ActionOutcome::ResetDone => {
-                            "Defaults restored. Your WireGuard config was kept.".to_string()
-                        }
-                        ActionOutcome::AppAdded => "Application added.".to_string(),
-                        ActionOutcome::AppRemoved => "Application removed.".to_string(),
-                        ActionOutcome::TierSet => format!(
-                            "Tier set to C{}-S{}. Start Throne will auto-start it.",
-                            self.tier_selection.client, self.tier_selection.server
-                        ),
-                    });
-                    if !state_only && !refreshed_for_tier {
-                        self.refresh();
-                    }
-                }
-                UiEvent::Failed(err) => {
+            match message {
+                WorkerMessage::Progress(progress) => self.progress = Some(progress),
+                WorkerMessage::Finished(outcome) => self.finish_outcome(outcome),
+                WorkerMessage::Failed(err) => {
                     self.busy = false;
                     self.worker_rx = None;
                     self.progress = None;
@@ -529,6 +434,38 @@ impl LlgApp {
         } else if disconnected {
             self.worker_rx = None;
         }
+    }
+
+    fn finish_outcome(&mut self, outcome: ActionOutcome) {
+        self.busy = false;
+        self.worker_rx = None;
+        self.progress = None;
+        self.message = Some(match outcome {
+            ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
+            ActionOutcome::DepsUpdated(changed) if changed.is_empty() => {
+                "Everything is up to date.".to_string()
+            }
+            ActionOutcome::DepsUpdated(changed) => format!("Updated: {}.", changed.join(", ")),
+            ActionOutcome::EngineStarted(stages) => format!(
+                "LLG started in {} ms.",
+                stages.iter().map(|s| s.duration_ms).sum::<u64>()
+            ),
+            ActionOutcome::EngineStopped => "LLG stopped.".to_string(),
+            ActionOutcome::ConfigImported => "WireGuard config imported.".to_string(),
+            ActionOutcome::ResetDone => {
+                "Defaults restored. Your WireGuard config was kept.".to_string()
+            }
+            ActionOutcome::AppAdded => "Application added.".to_string(),
+            ActionOutcome::AppRemoved => "Application removed.".to_string(),
+            ActionOutcome::TierSet => format!(
+                "Tier set to C{}-S{}. Start LLG will use it.",
+                self.settings.tier.client, self.settings.tier.server
+            ),
+            ActionOutcome::DiagnosticsExported(path) => {
+                format!("Diagnostics exported to {}", path.display())
+            }
+        });
+        self.refresh();
     }
 }
 
@@ -583,13 +520,13 @@ fn build_add_candidate(
     processes: &[platform::RunningProcess],
     selected_process: Option<usize>,
     browsed_path: Option<&Path>,
-    match_kind: AppMatchKind,
+    match_kind: AppMatch,
 ) -> Option<(String, String)> {
     if let Some(index) = selected_process {
         let process = processes.get(index)?;
         let value = match match_kind {
-            AppMatchKind::ProgramName => process.name.clone(),
-            AppMatchKind::ExactPath => process.path.clone(),
+            AppMatch::ProgramName => process.name.clone(),
+            AppMatch::ExactPath => process.path.clone(),
         };
         if process.name.trim().is_empty() || value.trim().is_empty() {
             None
@@ -604,8 +541,8 @@ fn build_add_candidate(
             &canonical.to_string_lossy(),
         ));
         let value = match match_kind {
-            AppMatchKind::ProgramName => name.clone(),
-            AppMatchKind::ExactPath => canonical.to_string_lossy().to_string(),
+            AppMatch::ProgramName => name.clone(),
+            AppMatch::ExactPath => canonical.to_string_lossy().to_string(),
         };
         if value.trim().is_empty() {
             None
@@ -617,18 +554,18 @@ fn build_add_candidate(
     }
 }
 
-const THRONE_POLL_INTERVAL: Duration = Duration::from_millis(750);
+const ENGINE_POLL_INTERVAL: Duration = Duration::from_millis(750);
 
-fn start_throne_enabled(busy: bool, deps_ready: bool, throne_running: bool) -> bool {
-    !busy && deps_ready && !throne_running
+fn start_engine_enabled(busy: bool, deps_ready: bool, running: bool) -> bool {
+    !busy && deps_ready && !running
 }
 
-fn stop_throne_enabled(busy: bool, throne_running: bool, tunnel_present: bool) -> bool {
-    !busy && (throne_running || tunnel_present)
+fn stop_engine_enabled(busy: bool, running: bool) -> bool {
+    !busy && running
 }
 
-fn should_poll_throne(last: Option<Instant>, now: Instant) -> bool {
-    last.map(|checked| now.duration_since(checked) >= THRONE_POLL_INTERVAL)
+fn should_poll_engine(last: Option<Instant>, now: Instant) -> bool {
+    last.map(|checked| now.duration_since(checked) >= ENGINE_POLL_INTERVAL)
         .unwrap_or(true)
 }
 
@@ -639,11 +576,9 @@ fn remap_process_selection(
     previous.and_then(|target| processes.iter().position(|process| process == target))
 }
 
-fn db_state_hint(db_configured: bool, has_config: bool) -> Option<&'static str> {
-    if db_configured {
+fn config_hint(has_config: bool) -> Option<&'static str> {
+    if has_config {
         None
-    } else if has_config {
-        Some("Throne database needs Reset to defaults.")
     } else {
         Some("Import a WireGuard config first.")
     }
@@ -653,7 +588,7 @@ impl eframe::App for LlgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_worker();
-        self.poll_throne_state(&ctx);
+        self.poll_engine_state(&ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("LossLessGaming");
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");
@@ -674,10 +609,7 @@ impl eframe::App for LlgApp {
                                 dep.target
                             ));
                             if dep.ready {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(40, 160, 70),
-                                    "ready",
-                                );
+                                ui.colored_label(egui::Color32::from_rgb(40, 160, 70), "ready");
                             } else {
                                 ui.colored_label(
                                     egui::Color32::from_rgb(190, 120, 20),
@@ -725,13 +657,10 @@ impl eframe::App for LlgApp {
                     }
                     if self.config.is_none() {
                         if let Some(path) = self.suggested_config.clone() {
-                            ui.label(format!(
-                                "Found wireguard.conf at {}",
-                                path.display()
-                            ));
+                            ui.label(format!("Found wireguard.conf at {}", path.display()));
                             if ui
                                 .add_enabled(
-                                    !self.busy,
+                                    !self.busy && !self.engine_status.running,
                                     egui::Button::new("Use this wireguard.conf"),
                                 )
                                 .clicked()
@@ -756,44 +685,44 @@ impl eframe::App for LlgApp {
                 ui.group(|ui| {
                     ui.heading("Routing tier");
                     let can_edit = self.can_edit_routing();
-                    let mut requested_tier: Option<TierSelection> = None;
+                    let mut requested_tier: Option<Tier> = None;
                     ui.add_enabled_ui(can_edit, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Client (upload):");
                             egui::ComboBox::from_id_salt("client_tier")
-                                .selected_text(format!("C{}", self.tier_selection.client))
+                                .selected_text(format!("C{}", self.settings.tier.client))
                                 .show_ui(ui, |ui| {
                                     for client in 0..=7u8 {
                                         if ui
                                             .selectable_label(
-                                                self.tier_selection.client == client,
+                                                self.settings.tier.client == client,
                                                 format!("C{client}"),
                                             )
                                             .clicked()
-                                            && client != self.tier_selection.client
+                                            && client != self.settings.tier.client
                                         {
-                                            requested_tier = Some(TierSelection {
+                                            requested_tier = Some(Tier {
                                                 client,
-                                                server: self.tier_selection.server,
+                                                server: self.settings.tier.server,
                                             });
                                         }
                                     }
                                 });
                             ui.label("Server (download):");
                             egui::ComboBox::from_id_salt("server_tier")
-                                .selected_text(format!("T{}", self.tier_selection.server))
+                                .selected_text(format!("T{}", self.settings.tier.server))
                                 .show_ui(ui, |ui| {
                                     for server in 0..=7u8 {
                                         if ui
                                             .selectable_label(
-                                                self.tier_selection.server == server,
+                                                self.settings.tier.server == server,
                                                 format!("T{server}"),
                                             )
                                             .clicked()
-                                            && server != self.tier_selection.server
+                                            && server != self.settings.tier.server
                                         {
-                                            requested_tier = Some(TierSelection {
-                                                client: self.tier_selection.client,
+                                            requested_tier = Some(Tier {
+                                                client: self.settings.tier.client,
                                                 server,
                                             });
                                         }
@@ -803,17 +732,17 @@ impl eframe::App for LlgApp {
                     });
                     ui.label(format!(
                         "Selected profile: C{}-S{} — upload C{} ({}), download S{} ({})",
-                        self.tier_selection.client,
-                        self.tier_selection.server,
-                        self.tier_selection.client,
-                        tier_fec_label(self.tier_selection.client),
-                        self.tier_selection.server,
-                        tier_fec_label(self.tier_selection.server),
+                        self.settings.tier.client,
+                        self.settings.tier.server,
+                        self.settings.tier.client,
+                        tier_fec_label(self.settings.tier.client),
+                        self.settings.tier.server,
+                        tier_fec_label(self.settings.tier.server),
                     ));
-                    if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
+                    if let Some(hint) = config_hint(self.config.is_some()) {
                         ui.label(hint);
-                    } else if self.throne_running || self.tunnel_present {
-                        ui.label("Stop Throne to change tiers and applications.");
+                    } else if self.engine_status.running {
+                        ui.label("Stop LLG to change tiers and applications.");
                     }
                     if let Some(selection) = requested_tier {
                         self.start_worker(Action::SetTier(selection), &ctx);
@@ -823,22 +752,22 @@ impl eframe::App for LlgApp {
                 ui.group(|ui| {
                     ui.heading("Applications");
                     let can_edit = self.can_edit_routing();
-                    let apps = self.routed_apps.clone();
+                    let apps = self.settings.apps.clone();
                     if apps.is_empty() {
                         ui.label("No applications routed yet.");
                     }
-                    for app in apps {
+                    for (index, app) in apps.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            let kind_label = match app.kind {
-                                AppMatchKind::ProgramName => "program name",
-                                AppMatchKind::ExactPath => "path",
+                            let kind_label = match app.match_kind {
+                                AppMatch::ProgramName => "program name",
+                                AppMatch::ExactPath => "path",
                             };
                             ui.label(format!("{} — {}: {}", app.name, kind_label, app.value));
                             if ui
                                 .add_enabled(can_edit, egui::Button::new("Remove"))
                                 .clicked()
                             {
-                                self.start_worker(Action::RemoveApp { rule_order: app.rule_order }, &ctx);
+                                self.start_worker(Action::RemoveApp { index }, &ctx);
                             }
                         });
                     }
@@ -853,36 +782,34 @@ impl eframe::App for LlgApp {
                         self.process_search.clear();
                         self.selected_process = None;
                         self.browsed_path = None;
-                        self.match_kind = AppMatchKind::ProgramName;
+                        self.match_kind = AppMatch::ProgramName;
                         self.refresh_process_list();
                     }
-                    if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
+                    if let Some(hint) = config_hint(self.config.is_some()) {
                         ui.label(hint);
-                    } else if self.throne_running || self.tunnel_present {
-                        ui.label("Stop Throne to change tiers and applications.");
+                    } else if self.engine_status.running {
+                        ui.label("Stop LLG to change tiers and applications.");
                     }
                 });
                 ui.add_space(8.0);
                 ui.group(|ui| {
-                    ui.heading("Throne");
-                    if self.throne_running {
-                        ui.label("Throne is running.");
-                    } else if self.tunnel_present {
-                        ui.label("LLG tunnel service is still running.");
+                    ui.heading("LLG");
+                    if self.engine_status.running {
+                        ui.label("LLG is running.");
                     } else {
-                        ui.label("Throne is not running.");
+                        ui.label("LLG is not running.");
                     }
                     let ready = self.deps_ready();
                     if !ready {
-                        ui.label("Install dependencies before starting Throne.");
+                        ui.label("Install dependencies before starting LLG.");
                     }
                     let mut start_clicked = false;
                     let mut stop_clicked = false;
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                start_throne_enabled(self.busy, ready, self.throne_running),
-                                egui::Button::new("Start Throne"),
+                                start_engine_enabled(self.busy, ready, self.engine_status.running),
+                                egui::Button::new("Start LLG"),
                             )
                             .clicked()
                         {
@@ -890,12 +817,8 @@ impl eframe::App for LlgApp {
                         }
                         if ui
                             .add_enabled(
-                                stop_throne_enabled(
-                                    self.busy,
-                                    self.throne_running,
-                                    self.tunnel_present,
-                                ),
-                                egui::Button::new("Stop Throne"),
+                                stop_engine_enabled(self.busy, self.engine_status.running),
+                                egui::Button::new("Stop LLG"),
                             )
                             .clicked()
                         {
@@ -903,22 +826,50 @@ impl eframe::App for LlgApp {
                         }
                     });
                     if start_clicked {
-                        self.start_worker(Action::StartThrone, &ctx);
+                        self.start_worker(Action::StartEngine, &ctx);
                     }
                     if stop_clicked {
-                        self.start_worker(Action::StopThrone, &ctx);
+                        self.start_worker(Action::StopEngine, &ctx);
                     }
                     for note in &self.prereq_notes {
                         ui.label(egui::RichText::new(note).small());
                     }
                 });
                 ui.add_space(8.0);
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Reset to defaults"))
-                    .clicked()
-                {
-                    self.pending_reset_confirmation = true;
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Reset to defaults"))
+                        .clicked()
+                    {
+                        self.pending_reset_confirmation = true;
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Export diagnostics..."))
+                        .clicked()
+                    {
+                        let default_name = "llg-diagnostics.zip";
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(default_name)
+                            .save_file()
+                        {
+                            self.start_worker(Action::ExportDiagnostics(Some(path)), &ctx);
+                        }
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Export diagnostics here"))
+                        .clicked()
+                    {
+                        self.start_worker(Action::ExportDiagnostics(None), &ctx);
+                    }
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("Open logs"))
+                        .clicked()
+                    {
+                        if let Err(err) = platform::open_path(&logging::log_dir(&self.layout)) {
+                            self.error = Some(err);
+                        }
+                    }
+                });
                 if let Some(message) = &self.message {
                     ui.label(message);
                 }
@@ -944,7 +895,7 @@ impl eframe::App for LlgApp {
                 .open(&mut open)
                 .show(&ctx, |ui| {
                     ui.label(
-                        "This restores default Throne settings and routing. A backup is created first. Your WireGuard config is kept.",
+                        "This restores the default app list and tier. A settings backup is created first. Your WireGuard config is kept.",
                     );
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
@@ -1034,8 +985,8 @@ impl LlgApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Match by:");
-                    ui.radio_value(&mut match_kind, AppMatchKind::ProgramName, "Program name");
-                    ui.radio_value(&mut match_kind, AppMatchKind::ExactPath, "Exact path");
+                    ui.radio_value(&mut match_kind, AppMatch::ProgramName, "Program name");
+                    ui.radio_value(&mut match_kind, AppMatch::ExactPath, "Exact path");
                 });
                 let preview = build_add_candidate(
                     &processes_snapshot,
@@ -1047,15 +998,15 @@ impl LlgApp {
                 match &preview {
                     Some((name, value)) => {
                         let kind_label = match match_kind {
-                            AppMatchKind::ProgramName => "program name",
-                            AppMatchKind::ExactPath => "path",
+                            AppMatch::ProgramName => "program name",
+                            AppMatch::ExactPath => "path",
                         };
                         ui.label(format!("Will route: {} — {}: {}", name, kind_label, value));
                         duplicate = self.candidate_already_routed(match_kind, value);
                         if duplicate {
                             ui.label("That application is already routed.");
                         } else if !can_edit {
-                            ui.label("Close Throne or import a WireGuard config before adding applications.");
+                            ui.label("Stop LLG before adding applications.");
                         }
                     }
                     None => {
@@ -1066,8 +1017,7 @@ impl LlgApp {
                     if ui.button("Cancel").clicked() {
                         cancel_clicked = true;
                     }
-                    let add_enabled =
-                        can_edit && !self.busy && preview.is_some() && !duplicate;
+                    let add_enabled = can_edit && !self.busy && preview.is_some() && !duplicate;
                     if ui
                         .add_enabled(add_enabled, egui::Button::new("Add"))
                         .clicked()
@@ -1131,6 +1081,7 @@ pub fn run(layout: Layout) -> Result<(), String> {
     let wayland = env::var("WAYLAND_DISPLAY").ok();
     require_display(display.as_deref(), wayland.as_deref())?;
     let manifest = Manifest::embedded()?;
+    let engine = Arc::new(Engine::new(layout.clone())?);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 720.0]),
         ..Default::default()
@@ -1138,7 +1089,7 @@ pub fn run(layout: Layout) -> Result<(), String> {
     eframe::run_native(
         "LossLessGaming",
         options,
-        Box::new(move |_cc| Ok(Box::new(LlgApp::new(layout, manifest)))),
+        Box::new(move |_cc| Ok(Box::new(LlgApp::new(layout, manifest, engine)))),
     )
     .map_err(|err| format!("failed to start the LLG window: {err}"))
 }
@@ -1146,7 +1097,9 @@ pub fn run(layout: Layout) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::manifest::Manifest;
+    use crate::settings::{load_settings, AppMatch, Tier};
+    use std::sync::Arc;
 
     #[cfg(not(target_os = "windows"))]
     #[test]
@@ -1162,96 +1115,17 @@ mod tests {
         assert!(require_display(None, Some("wayland-0")).is_ok());
     }
 
-    fn gui_test_layout(tmp: &tempfile::TempDir) -> Layout {
-        Layout::new(tmp.path().join("home"))
-    }
-
-    fn copy_template_db(layout: &Layout) {
-        let db = crate::platform::portable_throne_db_path(layout);
-        fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
-        fs::copy(template, &db).unwrap();
-    }
-
-    #[test]
-    fn run_action_import_config_emits_finished() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        copy_template_db(&layout);
-        let conf = tmp.path().join("wireguard.conf");
-        fs::write(
-            &conf,
-            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
-        )
-        .unwrap();
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let mut events = Vec::new();
-        let outcome =
-            run_action_with_running(
-                Action::ImportConfig(conf),
-                &layout,
-                &manifest,
-                false,
-                &mut |event| events.push(event),
-            )
-            .unwrap();
-        assert_eq!(outcome, ActionOutcome::ConfigImported);
-        let db = crate::platform::portable_throne_db_path(&layout);
-        assert!(crate::throne_db::is_configured(&db));
-    }
-
-    #[test]
-    fn app_refresh_caches_vps_addr() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        fs::create_dir_all(layout.wireguard_conf().parent().unwrap()).unwrap();
+    fn layout(tmp: &tempfile::TempDir) -> Layout {
+        let layout = Layout::new(tmp.path().join("home"));
+        fs::create_dir_all(&layout.config_dir).unwrap();
         fs::write(
             layout.wireguard_conf(),
             "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
         )
         .unwrap();
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
-        assert_eq!(app.vps_addr.as_deref(), Some("203.0.113.1"));
+        layout
     }
 
-    #[test]
-    fn new_app_migrates_legacy_db_and_discovers_sidecar_config() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        let legacy_db = tmp.path().join("legacy/config/throne.db");
-        fs::create_dir_all(legacy_db.parent().unwrap()).unwrap();
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
-        fs::copy(template, &legacy_db).unwrap();
-        let sidecar = tmp.path().join("wireguard.conf");
-        fs::write(
-            &sidecar,
-            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
-        )
-        .unwrap();
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(
-            layout.clone(),
-            manifest,
-            Some(&legacy_db),
-            Some(sidecar.clone()),
-            false,
-        );
-        assert!(crate::platform::portable_throne_db_path(&layout).is_file());
-        assert_eq!(app.suggested_config.as_deref(), Some(sidecar.as_path()));
-    }
-
-    #[test]
-    fn run_action_start_throne_fails_without_deps() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let err = run_action_with_running(Action::StartThrone, &layout, &manifest, false, &mut |_| {}).unwrap_err();
-        let lower = err.to_lowercase();
-        assert!(lower.contains("setup") || lower.contains("update"), "error was: {err}");
-    }
     #[test]
     fn tier_fec_label_and_process_filter() {
         let expected = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
@@ -1275,254 +1149,135 @@ mod tests {
     }
 
     #[test]
-    fn run_action_add_remove_app_and_set_tier() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        copy_template_db(&layout);
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let outcome = run_action_with_running(
-            Action::AddApp {
-                name: "Dota 2".to_string(),
-                kind: crate::throne_db::AppMatchKind::ProgramName,
-                value: "dota2".to_string(),
+    fn process_selection_and_candidate_building() {
+        let processes = vec![
+            platform::RunningProcess {
+                name: "firefox.exe".to_string(),
+                path: r"C:\Program Files\Firefox\firefox.exe".to_string(),
             },
-            &layout,
-            &manifest,
-            false,
-            &mut |_| {},
-        )
-        .unwrap();
-        assert_eq!(outcome, ActionOutcome::AppAdded);
-        let apps = ops::list_routed_apps(&layout).unwrap();
-        let added = apps.iter().find(|app| app.value == "dota2").unwrap();
-        let rule_order = added.rule_order;
-        let outcome = run_action_with_running(
-            Action::RemoveApp { rule_order },
-            &layout,
-            &manifest,
-            false,
-            &mut |_| {},
-        )
-        .unwrap();
-        assert_eq!(outcome, ActionOutcome::AppRemoved);
-        assert!(!ops::list_routed_apps(&layout)
-            .unwrap()
-            .iter()
-            .any(|app| app.value == "dota2"));
-
-        let outcome = run_action_with_running(
-            Action::SetTier(crate::throne_db::TierSelection { client: 3, server: 5 }),
-            &layout,
-            &manifest,
-            false,
-            &mut |_| {},
-        )
-        .unwrap();
-        assert_eq!(outcome, ActionOutcome::TierSet);
+            platform::RunningProcess {
+                name: "cs2.exe".to_string(),
+                path: r"C:\Games\CS2\cs2.exe".to_string(),
+            },
+        ];
+        let previous = processes[1].clone();
+        let remapped = vec![processes[1].clone(), processes[0].clone()];
+        assert_eq!(remap_process_selection(&remapped, Some(&previous)), Some(0));
         assert_eq!(
-            ops::get_tier_selection(&layout).unwrap(),
-            Some(crate::throne_db::TierSelection { client: 3, server: 5 })
+            build_add_candidate(&processes, Some(0), None, AppMatch::ProgramName),
+            Some(("firefox.exe".to_string(), "firefox.exe".to_string()))
         );
-        let db = crate::platform::portable_throne_db_path(&layout);
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        let remember_enable: String = conn
-            .query_row("SELECT value FROM settings WHERE key = 'remember_enable'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(remember_enable, "true");
-    }
-
-    #[test]
-    fn run_action_app_and_tier_refuse_when_throne_running() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        copy_template_db(&layout);
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let err = run_action_with_running(
-            Action::AddApp {
-                name: "Dota 2".to_string(),
-                kind: crate::throne_db::AppMatchKind::ProgramName,
-                value: "dota2".to_string(),
-            },
-            &layout,
-            &manifest,
-            true,
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(err, "Throne is running. Close it completely, then try again.");
-        let err = run_action_with_running(
-            Action::SetTier(crate::throne_db::TierSelection { client: 1, server: 2 }),
-            &layout,
-            &manifest,
-            true,
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(err, "Throne is running. Close it completely, then try again.");
-        assert_eq!(ops::list_routed_apps(&layout).unwrap().len(), 2);
-        assert_eq!(ops::get_tier_selection(&layout).unwrap(), None);
-    }
-
-    #[test]
-    fn app_refresh_caches_apps_and_tier() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        copy_template_db(&layout);
-        ops::add_routed_app_with_running(
-            &layout,
-            "Dota 2",
-            crate::throne_db::AppMatchKind::ProgramName,
-            "dota2",
-            false,
-        )
-        .unwrap();
-        ops::set_tier_selection_with_running(
-            &layout,
-            crate::throne_db::TierSelection { client: 3, server: 5 },
-            false,
-        )
-        .unwrap();
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
-        assert_eq!(app.routed_apps.len(), 3);
-        assert!(app.routed_apps.iter().any(|app| app.value == "dota2"));
         assert_eq!(
-            app.tier_selection,
-            crate::throne_db::TierSelection { client: 3, server: 5 }
+            build_add_candidate(&processes, Some(1), None, AppMatch::ExactPath),
+            Some((r"cs2.exe".to_string(), r"C:\Games\CS2\cs2.exe".to_string()))
         );
     }
 
     #[test]
-    fn candidate_duplicate_check_uses_exact_values() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        copy_template_db(&layout);
-        ops::add_routed_app_with_running(
-            &layout,
-            "Game",
-            crate::throne_db::AppMatchKind::ExactPath,
-            "/opt/My Games, Inc/game",
-            false,
-        )
-        .unwrap();
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(layout, manifest, None, None, false);
-        let kind = crate::throne_db::AppMatchKind::ExactPath;
-        assert!(app.candidate_already_routed(kind, "/opt/My Games, Inc/game"));
-        assert!(!app.candidate_already_routed(kind, "/opt/My Games"));
-        assert!(!app.candidate_already_routed(kind, "/opt/Inc/game"));
-    }
-
-    #[test]
-    fn should_poll_throne_throttles_checks() {
-        let now = std::time::Instant::now();
-        assert!(should_poll_throne(None, now));
-        assert!(!should_poll_throne(
+    fn should_poll_engine_throttles_checks() {
+        let now = Instant::now();
+        assert!(should_poll_engine(None, now));
+        assert!(!should_poll_engine(
             Some(now),
             now + Duration::from_millis(300)
         ));
-        assert!(should_poll_throne(
+        assert!(should_poll_engine(
             Some(now),
             now + Duration::from_millis(800)
         ));
     }
 
     #[test]
-    fn remap_process_selection_matches_identity() {
-        let proc_a = platform::RunningProcess {
-            name: "a".to_string(),
-            path: "/usr/bin/a".to_string(),
-        };
-        let proc_b = platform::RunningProcess {
-            name: "b".to_string(),
-            path: "/usr/bin/b".to_string(),
-        };
-        let proc_c = platform::RunningProcess {
-            name: "c".to_string(),
-            path: "/usr/bin/c".to_string(),
-        };
-        let new_list = vec![proc_c.clone(), proc_b.clone(), proc_a];
-        assert_eq!(remap_process_selection(&new_list, Some(&proc_b)), Some(1));
-        let gone = platform::RunningProcess {
-            name: "gone".to_string(),
-            path: "/usr/bin/gone".to_string(),
-        };
-        assert_eq!(remap_process_selection(&new_list, Some(&gone)), None);
-        assert_eq!(remap_process_selection(&new_list, None), None);
-    }
-
-    #[test]
-    fn db_state_hint_matches_config_and_db() {
-        assert_eq!(
-            db_state_hint(false, false),
-            Some("Import a WireGuard config first.")
-        );
-        assert_eq!(
-            db_state_hint(false, true),
-            Some("Throne database needs Reset to defaults.")
-        );
-        assert_eq!(db_state_hint(true, false), None);
-        assert_eq!(db_state_hint(true, true), None);
-    }
-
-    #[test]
-    fn run_action_stop_throne_errors_when_not_running() {
+    fn settings_actions_add_remove_tier_and_reset() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let err = run_action_with_running(Action::StopThrone, &layout, &manifest, false, &mut |_| {})
-            .unwrap_err();
-        assert!(err.contains("not running"), "error was: {err}");
-    }
-
-    #[test]
-    fn throne_button_gating_accounts_for_orphan_tunnel() {
-        assert!(!stop_throne_enabled(false, false, false));
-        assert!(stop_throne_enabled(false, true, false));
-        assert!(stop_throne_enabled(false, false, true));
-        assert!(!stop_throne_enabled(true, true, true));
-        assert!(start_throne_enabled(false, true, false));
-        assert!(!start_throne_enabled(false, true, true));
-        assert!(!start_throne_enabled(false, false, false));
-    }
-
-
-    #[test]
-    fn new_app_migrates_and_repairs_legacy_db_with_saved_config() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let layout = gui_test_layout(&tmp);
-        fs::create_dir_all(layout.wireguard_conf().parent().unwrap()).unwrap();
-        fs::write(
-            layout.wireguard_conf(),
-            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let manifest = Manifest::embedded().unwrap();
+        run_action_inner(
+            Action::AddApp {
+                name: "Dota 2".to_string(),
+                kind: AppMatch::ProgramName,
+                value: "dota2".to_string(),
+            },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
         )
         .unwrap();
-        let legacy_db = tmp.path().join("legacy/config/throne.db");
-        fs::create_dir_all(legacy_db.parent().unwrap()).unwrap();
-        let template =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
-        fs::copy(template, &legacy_db).unwrap();
-        {
-            let conn = rusqlite::Connection::open(&legacy_db).unwrap();
-            conn.execute(
-                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 99, 'LegacyCustom', '[\"javaw.exe\"]', 64)",
-                [],
-            )
-            .unwrap();
-        }
-        let manifest = crate::manifest::Manifest::embedded().unwrap();
-        let app = LlgApp::new_with_sources(
-            layout.clone(),
-            manifest,
-            Some(&legacy_db),
-            None,
-            false,
-        );
-        assert!(app.error.is_none(), "error was: {:?}", app.error);
-        assert!(app.db_configured);
-        let apps = ops::list_routed_apps(&layout).unwrap();
-        assert!(apps.iter().any(|app| app.name == "LegacyCustom"));
+        run_action_inner(
+            Action::SetTier(Tier { client: 3, server: 5 }),
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        let settings = load_settings(&layout).unwrap();
+        assert_eq!(settings.tier, Tier { client: 3, server: 5 });
+        assert!(settings.apps.iter().any(|app| app.value == "dota2"));
+        let index = settings.apps.iter().position(|app| app.value == "dota2").unwrap();
+        run_action_inner(
+            Action::RemoveApp { index },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!load_settings(&layout).unwrap().apps.iter().any(|app| app.value == "dota2"));
+        run_action_inner(
+            Action::ResetToDefaults,
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(load_settings(&layout).unwrap(), settings::default_settings());
         assert!(layout.wireguard_conf().is_file());
     }
 
+    #[test]
+    fn start_stop_gating_helpers() {
+        assert!(start_engine_enabled(false, true, false));
+        assert!(!start_engine_enabled(false, true, true));
+        assert!(!start_engine_enabled(false, false, false));
+        assert!(!start_engine_enabled(true, true, false));
+        assert!(!stop_engine_enabled(false, false));
+        assert!(stop_engine_enabled(false, true));
+        assert!(!stop_engine_enabled(true, true));
+    }
+
+    #[test]
+    fn diagnostics_export_action_creates_zip() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let manifest = Manifest::embedded().unwrap();
+        let destination = tmp.path().join("diag.zip");
+        run_action_inner(
+            Action::ExportDiagnostics(Some(destination.clone())),
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(destination.is_file());
+    }
+
+    #[test]
+    fn app_refresh_loads_settings_and_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let mut current = settings::default_settings();
+        current.tier = Tier { client: 3, server: 5 };
+        settings::save_settings(&layout, &current).unwrap();
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let app = LlgApp::new(layout, Manifest::embedded().unwrap(), engine);
+        assert_eq!(app.settings.tier, Tier { client: 3, server: 5 });
+        assert!(app.config.is_some());
+        assert!(app.deps_ready() == false);
+    }
 }
