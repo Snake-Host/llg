@@ -1,4 +1,5 @@
 mod assets;
+mod manifest;
 mod wgconfig;
 
 use assets::Layout;

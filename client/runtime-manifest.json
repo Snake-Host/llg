@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "components": {
+    "throne": {
+      "version": "1.4.6",
+      "urls": [
+        "https://github.com/throneproj/Throne/releases/download/1.4.6/Throne-1.4.6-linux-amd64.zip"
+      ],
+      "sha256": "81e1a25e84c465d98e614368a60b8cf2ed226368e171120701cdf12beab7d4b4",
+      "archive": "zip",
+      "paths": ["Throne", "ThroneCore"]
+    },
+    "speederv2": {
+      "version": "20261202.0",
+      "urls": [
+        "https://github.com/snake-host/llg/releases/download/runtime/llg-speederv2-linux-x86_64.tar.gz"
+      ],
+      "sha256": "27c342849a2bd6b8bf78e96e520df72ab72a6c00a4effc6607fcc69b8d1d48ce",
+      "archive": "targz",
+      "paths": ["speederv2"]
+    },
+    "sing-box": {
+      "version": "1.14.11",
+      "urls": [
+        "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz"
+      ],
+      "sha256": "4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec",
+      "archive": "targz",
+      "paths": ["sing-box"]
+    }
+  }
+}

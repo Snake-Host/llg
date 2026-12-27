@@ -1,0 +1,204 @@
+//! Pinned runtime dependency manifest.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::time::Duration;
+
+#[allow(dead_code)]
+pub const REMOTE_MANIFEST_URL: &str =
+    "https://github.com/snake-host/llg/releases/download/runtime/runtime-manifest.json";
+
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArchiveKind {
+    Zip,
+    TarGz,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Component {
+    pub version: String,
+    pub urls: Vec<String>,
+    pub sha256: String,
+    pub archive: ArchiveKind,
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Manifest {
+    pub schema: u32,
+    pub components: BTreeMap<String, Component>,
+}
+
+fn validate(raw: Manifest) -> Result<Manifest, String> {
+    if raw.schema != 1 {
+        return Err(format!("unsupported manifest schema: {}", raw.schema));
+    }
+    if raw.components.is_empty() {
+        return Err("manifest has no components".to_string());
+    }
+    for (name, component) in &raw.components {
+        if name.trim().is_empty() {
+            return Err("manifest contains an empty component name".to_string());
+        }
+        if component.version.trim().is_empty() {
+            return Err(format!("component {name} has an empty version"));
+        }
+        if component.paths.is_empty() || component.paths.iter().any(|p| p.trim().is_empty()) {
+            return Err(format!("component {name} has empty paths"));
+        }
+        if !is_sha256(&component.sha256) {
+            return Err(format!(
+                "component {name} sha256 must be 64 hex characters"
+            ));
+        }
+        if component.urls.is_empty() {
+            return Err(format!("component {name} has no urls"));
+        }
+        for url in &component.urls {
+            if !url.starts_with("https://") {
+                return Err(format!(
+                    "component {name} url must use https: {url}"
+                ));
+            }
+        }
+    }
+    Ok(raw)
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Manifest, String> {
+        let raw: Manifest =
+            serde_json::from_str(text).map_err(|err| format!("invalid manifest JSON: {err}"))?;
+        validate(raw)
+    }
+
+    pub fn embedded() -> Result<Manifest, String> {
+        Manifest::parse(include_str!("../../client/runtime-manifest.json"))
+    }
+
+    pub fn fetch(url: &str) -> Result<Manifest, String> {
+        if !url.starts_with("https://") {
+            return Err(format!("manifest url must use https: {url}"));
+        }
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build();
+        let agent: ureq::Agent = config.into();
+        let mut response = agent
+            .get(url)
+            .call()
+            .map_err(|err| format!("failed to fetch manifest from {url}: {err}"))?;
+        let mut reader = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_MANIFEST_BYTES)
+            .reader();
+        let mut text = String::new();
+        reader
+            .read_to_string(&mut text)
+            .map_err(|err| format!("failed to read manifest response: {err}"))?;
+        Manifest::parse(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"{
+        "schema": 1,
+        "components": {
+            "speederv2": {
+                "version": "20261202.0",
+                "urls": ["https://example.invalid/speederv2.tar.gz"],
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "archive": "targz",
+                "paths": ["speederv2"]
+            }
+        }
+    }"#;
+
+    #[test]
+    fn parse_accepts_valid_manifest() {
+        let manifest = Manifest::parse(VALID).unwrap();
+        assert_eq!(manifest.schema, 1);
+        let component = manifest.components.get("speederv2").unwrap();
+        assert_eq!(component.version, "20261202.0");
+        assert_eq!(component.archive, ArchiveKind::TarGz);
+        assert_eq!(component.paths, vec!["speederv2"]);
+        assert_eq!(component.urls, vec!["https://example.invalid/speederv2.tar.gz"]);
+    }
+
+    #[test]
+    fn parse_rejects_bad_schema() {
+        let err = Manifest::parse(&VALID.replace("\"schema\": 1", "\"schema\": 2")).unwrap_err();
+        assert!(err.to_lowercase().contains("schema"), "error was: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_bad_sha256() {
+        let short = VALID.replace(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        let err = Manifest::parse(&short).unwrap_err();
+        assert!(err.to_lowercase().contains("sha256"), "error was: {err}");
+
+        let non_hex = VALID.replace(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        );
+        let err = Manifest::parse(&non_hex).unwrap_err();
+        assert!(err.to_lowercase().contains("sha256"), "error was: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_non_https_url() {
+        let err = Manifest::parse(&VALID.replace(
+            "https://example.invalid/speederv2.tar.gz",
+            "http://example.invalid/speederv2.tar.gz",
+        ))
+        .unwrap_err();
+        assert!(err.to_lowercase().contains("https"), "error was: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_empty_components() {
+        let err = Manifest::parse(r#"{"schema": 1, "components": {}}"#).unwrap_err();
+        assert!(err.to_lowercase().contains("components"), "error was: {err}");
+    }
+
+    #[test]
+    fn parse_rejects_invalid_json() {
+        let err = Manifest::parse("<html>").unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn embedded_manifest_parses() {
+        let manifest = Manifest::embedded().unwrap();
+        for name in ["throne", "speederv2", "sing-box"] {
+            let component = manifest.components.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(!component.paths.is_empty(), "{name} has no paths");
+            assert_eq!(component.sha256.len(), 64, "{name} sha256 length");
+            assert!(
+                component.sha256.chars().all(|ch| ch.is_ascii_hexdigit()),
+                "{name} sha256 not hex"
+            );
+        }
+    }
+
+    #[test]
+    fn fetch_rejects_non_https_url() {
+        let err = Manifest::fetch("http://example.invalid/m.json").unwrap_err();
+        assert!(err.to_lowercase().contains("https"), "error was: {err}");
+    }
+}
