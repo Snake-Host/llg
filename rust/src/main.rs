@@ -1,15 +1,10 @@
 mod assets;
-#[cfg(target_os = "linux")]
 mod deps;
 #[cfg(target_os = "linux")]
 mod gui;
-#[cfg(target_os = "linux")]
 mod platform;
-#[cfg(target_os = "linux")]
 mod manifest;
-#[cfg(target_os = "linux")]
 mod ops;
-#[cfg(target_os = "linux")]
 mod throne_db;
 mod wgconfig;
 

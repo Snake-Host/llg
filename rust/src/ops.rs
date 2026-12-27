@@ -8,6 +8,7 @@ use crate::throne_db;
 use crate::wgconfig::{self, WgConfig};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -44,10 +45,11 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
     let _ = fs::remove_file(&tmp);
     let write_result = (|| -> Result<(), String> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
             .open(&tmp)
             .map_err(|err| format!("failed to create {}: {}", tmp.display(), err))?;
         file.write_all(bytes)
@@ -90,13 +92,7 @@ pub(crate) fn import_wireguard_config_with_running(
     if !db.is_file() {
         throne_db::reset_to_template(&db, &layout.template_db())?;
     }
-    throne_db::apply_wireguard(
-        &db,
-        &layout.endpoint_json(),
-        &layout.self_exe,
-        &wg,
-        &vps_addr,
-    )?;
+    throne_db::apply_config(layout, &wg, &vps_addr)?;
 
     let saved = layout.wireguard_conf();
     if !paths_equal(source, &saved) {
@@ -127,23 +123,13 @@ pub(crate) fn reset_to_defaults_with_running(
     if saved.is_file() {
         let wg = wgconfig::parse_wg_config(&saved)?;
         let vps_addr = wg.resolve_vps_addr();
-        throne_db::apply_wireguard(
-            &db,
-            &layout.endpoint_json(),
-            &layout.self_exe,
-            &wg,
-            &vps_addr,
-        )?;
+        throne_db::apply_config(layout, &wg, &vps_addr)?;
     }
     Ok(backup)
 }
 
 pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
-    for name in ["throne", "speederv2", "sing-box"] {
-        let component = manifest
-            .components
-            .get(name)
-            .ok_or_else(|| format!("manifest has no component '{name}'"))?;
+    for (name, component) in &manifest.components {
         if !deps::is_ready(layout, name, component) {
             return Err(
                 "Dependencies are not installed. Run `llg setup` or use the LLG app's setup/update button first."
@@ -166,13 +152,14 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
             Path::new(path)
                 .file_name()
                 .and_then(|name| name.to_str())
-                .map(|name| name == "Throne")
+                .map(|name| name == "Throne" || name.eq_ignore_ascii_case("Throne.exe"))
                 .unwrap_or(false)
         })
         .or_else(|| throne_component.paths.first())
         .ok_or_else(|| "manifest throne component has no executable paths".to_string())?;
     let throne_exe = deps::component_exe(layout, "throne", launcher)
         .ok_or_else(|| "missing Throne executable; run `llg setup` or open the LLG app".to_string())?;
+    platform::prepare_throne_start(layout)?;
     platform::launch_throne(layout, &throne_exe)
 }
 
@@ -185,12 +172,8 @@ pub fn ensure_deps_installed(
     manifest: &Manifest,
     on_event: &mut dyn FnMut(deps::InstallEvent),
 ) -> Result<(), String> {
-    deps::ensure_installed(
-        layout,
-        manifest,
-        &["throne", "speederv2", "sing-box"],
-        on_event,
-    )
+    let names: Vec<&str> = manifest.components.keys().map(String::as_str).collect();
+    deps::ensure_installed(layout, manifest, &names, on_event)
 }
 
 pub fn update_dependencies(

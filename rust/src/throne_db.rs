@@ -1,6 +1,7 @@
 //! Linux in-place Throne database updates, backups, and resets.
 
-use crate::assets;
+use crate::assets::{self, Layout};
+use crate::platform;
 use crate::wgconfig::WgConfig;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::json;
@@ -142,11 +143,27 @@ fn validate_expected_db(conn: &Connection) -> Result<(), String> {
     let fail = |detail: &str| {
         format!("Throne database does not look like LLG's expected setup ({detail}); use Reset to defaults.")
     };
-    let profile_type: String = conn
-        .query_row("SELECT type FROM profiles WHERE id = 64", [], |row| row.get(0))
+    let (profile_type, outbound_json): (String, String) = conn
+        .query_row(
+            "SELECT type, outbound_json FROM profiles WHERE id = 64",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .map_err(|err| fail(&format!("profile 64: {err}")))?;
-    if profile_type != "wireguard" {
-        return Err(fail("profile 64 is not the WireGuard profile"));
+    let valid_profile = if profile_type == "wireguard" {
+        true
+    } else if profile_type == "direct" {
+        serde_json::from_str::<serde_json::Value>(&outbound_json)
+            .map(|value| {
+                value.get("tag").and_then(|v| v.as_str()) == Some("llg-wg")
+                    && value.get("bind_interface").and_then(|v| v.as_str()) == Some("llg-wg")
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if !valid_profile {
+        return Err(fail("profile 64 is not the LLG WireGuard profile"));
     }
     let extra_count: i64 = conn
         .query_row(
@@ -276,6 +293,204 @@ pub fn apply_wireguard(
         .map_err(|err| format!("failed to save Throne database changes: {err}"))?;
 
     write_endpoint_json(endpoint_path, vps_addr, wg)
+}
+
+fn canonical_extra_core_args(name: &str) -> Option<String> {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() == 5
+        && chars[0] == 'C'
+        && chars[1].is_ascii_digit()
+        && chars[2] == '-'
+        && chars[3] == 'S'
+        && chars[4].is_ascii_digit()
+    {
+        let client = chars[1].to_digit(10)?;
+        let server = chars[4].to_digit(10)?;
+        if client <= 7 && server <= 7 {
+            return Some(format!("C{client} T{server}"));
+        }
+    }
+    None
+}
+
+pub fn apply_wireguard_windows_with_peer(
+    db_path: &Path,
+    endpoint_path: &Path,
+    exe_path: &Path,
+    wg: &WgConfig,
+    vps_addr: &str,
+    peer_ipv4: &str,
+    kernel_conf_path: &Path,
+) -> Result<(), String> {
+    let conn = open_valid_db(db_path)?;
+    let kernel_text = wg.render_kernel_config(peer_ipv4)?;
+    let existing_tier = read_tier_selection(&conn)?;
+    let (selected_group, selected_profile) = match existing_tier {
+        Some(selection) => match lookup_tier_ids(&conn, selection)? {
+            Some((group_id, profile_id)) => (group_id.to_string(), profile_id.to_string()),
+            None => ("2".to_string(), "15".to_string()),
+        },
+        None => ("2".to_string(), "15".to_string()),
+    };
+    let mut conn = conn;
+    backup_db(db_path)?;
+    let exe_text = exe_path.to_string_lossy().replace('\\', "/");
+    let paths_json = serde_json::to_string(&vec![&exe_text])
+        .map_err(|err| format!("failed to serialize extra_core_paths: {err}"))?;
+    let direct_json = serde_json::to_string(&json!({
+        "type": "direct",
+        "tag": "llg-wg",
+        "bind_interface": "llg-wg",
+    }))
+    .map_err(|err| format!("failed to serialize direct outbound: {err}"))?;
+    let remote_dns = wg.choose_doh_resolver();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| format!("failed to begin database transaction: {err}"))?;
+    tx.execute(
+        "UPDATE profiles SET type = 'direct', name = 'llg-wg (kernel backend)', outbound_json = ?1, updated_at = strftime('%s','now') WHERE id = 64",
+        params![direct_json],
+    )
+    .map_err(|err| format!("failed to update WireGuard profile: {err}. Use Reset to defaults if this database is old or damaged."))?;
+    tx.execute(
+        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', ?1) WHERE type = 'extracore'",
+        params![exe_text],
+    )
+    .map_err(|err| format!("failed to update Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
+    let extra_profiles: Vec<(i64, String)> = {
+        let mut stmt = tx
+            .prepare("SELECT id, name FROM profiles WHERE type = 'extracore'")
+            .map_err(|err| format!("failed to read Extra Core profiles: {err}"))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|err| format!("failed to read Extra Core profiles: {err}"))?;
+        rows.filter_map(|row| row.ok()).collect()
+    };
+    for (id, name) in extra_profiles {
+        if let Some(args) = canonical_extra_core_args(&name) {
+            tx.execute(
+                "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_args', ?1) WHERE id = ?2",
+                params![args, id],
+            )
+            .map_err(|err| format!("failed to normalize Extra Core args for {name}: {err}"))?;
+        }
+    }
+    tx.execute(
+        "UPDATE route_rules
+         SET process_name_json = (
+             SELECT json_group_array(
+                 CASE WHEN value NOT LIKE '%.%' AND value NOT LIKE '%*%'
+                      THEN value || '.exe' ELSE value END)
+             FROM json_each(route_rules.process_name_json)
+         )
+         WHERE process_name_json IS NOT NULL
+           AND process_name_json NOT IN ('', '[]', 'null')
+           AND EXISTS (
+               SELECT 1 FROM json_each(route_rules.process_name_json)
+               WHERE value NOT LIKE '%.%' AND value NOT LIKE '%*%'
+           )",
+        [],
+    )
+    .map_err(|err| format!("failed to normalize process rules: {err}"))?;
+    for (key, value) in [
+        ("current_group", selected_group),
+        ("remember_id", selected_profile),
+        ("remember_enable", "true".to_string()),
+        ("tun_mode_enabled", "true".to_string()),
+        ("remote_dns", remote_dns),
+        ("extra_core_paths", paths_json),
+    ] {
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|err| format!("failed to update setting {key}: {err}. Use Reset to defaults if this database is old or damaged."))?;
+    }
+    tx.commit()
+        .map_err(|err| format!("failed to save Throne database changes: {err}"))?;
+    assets::write_if_changed(kernel_conf_path, kernel_text.as_bytes(), false)?;
+    write_endpoint_json(endpoint_path, vps_addr, wg)
+}
+
+pub fn apply_config(layout: &Layout, wg: &WgConfig, vps_addr: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        return apply_wireguard(
+            &platform::portable_throne_db_path(layout),
+            &layout.endpoint_json(),
+            &layout.self_exe,
+            wg,
+            vps_addr,
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let db_path = platform::portable_throne_db_path(layout);
+        let peer = platform::lan_ipv4()?;
+        if peer.trim().is_empty() || peer == "127.0.0.1" {
+            return Err(
+                "Could not detect this PC's LAN IPv4 address for the local WireGuard peer."
+                    .to_string(),
+            );
+        }
+        return apply_wireguard_windows_with_peer(
+            &db_path,
+            &layout.endpoint_json(),
+            &layout.self_exe,
+            wg,
+            vps_addr,
+            &peer,
+            &layout.kernel_wg_conf(),
+        );
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (layout, wg, vps_addr);
+        Err("unsupported platform".to_string())
+    }
+}
+
+pub(crate) fn check_configured_windows_db(db_path: &Path) -> Result<bool, String> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| err.to_string())?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT type, outbound_json FROM profiles WHERE id = 64",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    let Some((profile_type, outbound_json)) = row else {
+        return Ok(false);
+    };
+    if profile_type != "direct" {
+        return Ok(false);
+    }
+    let Ok(out) = serde_json::from_str::<serde_json::Value>(&outbound_json) else {
+        return Ok(false);
+    };
+    if out.get("tag").and_then(|v| v.as_str()) != Some("llg-wg")
+        || out.get("bind_interface").and_then(|v| v.as_str()) != Some("llg-wg")
+    {
+        return Ok(false);
+    }
+    let paths_text: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'extra_core_paths'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| err.to_string())?;
+    let Some(paths_text) = paths_text else {
+        return Ok(false);
+    };
+    let Ok(paths) = serde_json::from_str::<serde_json::Value>(&paths_text) else {
+        return Ok(false);
+    };
+    Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
 }
 
 fn with_db_copy<T>(
@@ -599,6 +814,10 @@ pub fn remove_routed_app(db_path: &Path, rule_order: i64) -> Result<(), String> 
 }
 
 fn check_configured_db(db_path: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return check_configured_windows_db(db_path);
+    }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|err| err.to_string())?;
     let raw: String = conn
@@ -1621,6 +1840,136 @@ mod tests {
         let corrupt = tmp.path().join("corrupt.db");
         fs::write(&corrupt, b"not a database").unwrap();
         assert!(!is_configured(&corrupt));
+    }
+
+    #[test]
+    fn windows_apply_updates_profile_and_normalizes() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        seed_custom(&db);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 98, 'Bare', '[\"cs2\"]', 64)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 97, 'Wild', '[\"*.exe\"]', 64)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_args', '-NoProfile -ExecutionPolicy Bypass -File \"C:/tmp/throne-udpspeeder.ps1\" C0 T1') WHERE name = 'C0-S1'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO profiles (id, type, name, gid, outbound_json) VALUES (999, 'extracore', 'CustomProfile', 2, '{\"type\":\"extracore\",\"name\":\"CustomProfile\",\"extra_core_args\":\"--custom arg\"}')",
+                [],
+            )
+            .unwrap();
+        }
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        let exe = Path::new(r"C:\Users\u\AppData\Local\LLG\llg.exe");
+        let wg = fixture_wg("priv", "psk", 51820);
+        assert!(!check_configured_windows_db(&db).unwrap());
+        apply_wireguard_windows_with_peer(
+            &db,
+            &endpoint,
+            exe,
+            &wg,
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap();
+
+        let conn = Connection::open(&db).unwrap();
+        let (ptype, pname, out_json): (String, String, String) = conn
+            .query_row(
+                "SELECT type, name, outbound_json FROM profiles WHERE id = 64",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(ptype, "direct");
+        assert_eq!(pname, "llg-wg (kernel backend)");
+        let out: serde_json::Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["type"], "direct");
+        assert_eq!(out["tag"], "llg-wg");
+        assert_eq!(out["bind_interface"], "llg-wg");
+        let (ec_path, ec_args): (String, String) = conn
+            .query_row(
+                "SELECT json_extract(outbound_json, '$.extra_core_path'), json_extract(outbound_json, '$.extra_core_args') FROM profiles WHERE name = 'C0-S1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(ec_path, "C:/Users/u/AppData/Local/LLG/llg.exe");
+        assert_eq!(ec_args, "C0 T1");
+        let custom_args: String = conn
+            .query_row(
+                "SELECT json_extract(outbound_json, '$.extra_core_args') FROM profiles WHERE id = 999",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(custom_args, "--custom arg");
+        let bare: String = conn
+            .query_row("SELECT process_name_json FROM route_rules WHERE name = 'Bare'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bare, "[\"cs2.exe\"]");
+        let wild: String = conn
+            .query_row("SELECT process_name_json FROM route_rules WHERE name = 'Wild'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wild, "[\"*.exe\"]");
+        let custom_rule: String = conn
+            .query_row("SELECT process_name_json FROM route_rules WHERE name = 'Minecraft'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(custom_rule, "[\"javaw.exe\"]");
+        drop(conn);
+
+        assert_eq!(setting(&db, "remember_enable"), "true");
+        assert_eq!(setting(&db, "tun_mode_enabled"), "true");
+        assert_eq!(setting(&db, "current_group"), "2");
+        assert_eq!(setting(&db, "remember_id"), "15");
+        assert_eq!(setting(&db, "theme"), "Dark");
+        let kernel_text = fs::read_to_string(&kernel).unwrap();
+        assert!(kernel_text.contains("Endpoint = 192.168.1.50:3333"));
+        assert!(kernel_text.contains("AllowedIPs = 0.0.0.0/0"));
+        let endpoint_value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&endpoint).unwrap()).unwrap();
+        assert_eq!(endpoint_value["vps_addr"], "203.0.113.9");
+        assert!(check_configured_windows_db(&db).unwrap());
+    }
+
+    #[test]
+    fn windows_apply_is_idempotent_and_preserves_tier() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        let exe = Path::new(r"C:\Users\u\AppData\Local\LLG\llg.exe");
+        let wg = fixture_wg("priv", "psk", 51820);
+        set_tier_selection(&db, TierSelection { client: 3, server: 5 }).unwrap();
+        apply_wireguard_windows_with_peer(&db, &endpoint, exe, &wg, "203.0.113.9", "192.168.1.50", &kernel).unwrap();
+        apply_wireguard_windows_with_peer(&db, &endpoint, exe, &wg, "203.0.113.9", "192.168.1.50", &kernel).unwrap();
+        assert_eq!(
+            get_tier_selection(&db).unwrap(),
+            Some(TierSelection { client: 3, server: 5 })
+        );
+        let conn = Connection::open(&db).unwrap();
+        let (cs2, firefox): (String, String) = {
+            let cs2 = conn.query_row("SELECT process_name_json FROM route_rules WHERE name = 'CS2'", [], |r| r.get(0)).unwrap();
+            let firefox = conn.query_row("SELECT process_name_json FROM route_rules WHERE name = 'Firefox'", [], |r| r.get(0)).unwrap();
+            (cs2, firefox)
+        };
+        assert_eq!(cs2, "[\"cs2.exe\"]");
+        assert_eq!(firefox, "[\"firefox.exe\"]");
+        let ptype: String = conn.query_row("SELECT type FROM profiles WHERE id = 64", [], |r| r.get(0)).unwrap();
+        assert_eq!(ptype, "direct");
     }
 
 }

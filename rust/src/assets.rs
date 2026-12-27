@@ -127,7 +127,6 @@ impl Layout {
         self.config_dir.join("throne-template.db")
     }
 
-    #[cfg(target_os = "linux")]
     pub fn deps_dir(&self) -> PathBuf {
         self.home.join("deps")
     }
@@ -229,7 +228,6 @@ fn install_asset(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
 pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, String> {
     let changed = match fs::read(path) {
         Ok(current) => current != data,
