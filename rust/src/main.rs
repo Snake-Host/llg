@@ -1,6 +1,8 @@
 mod assets;
 mod deps;
 #[cfg(target_os = "linux")]
+mod gui;
+#[cfg(target_os = "linux")]
 mod linux;
 mod manifest;
 #[cfg(target_os = "linux")]
@@ -55,7 +57,14 @@ fn run_cli() -> Result<(), String> {
 
     if args.is_empty() {
         assets::ensure_extracted(&layout)?;
-        return auto_run(&layout);
+        #[cfg(target_os = "linux")]
+        {
+            return gui::run(layout);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return auto_run(&layout);
+        }
     }
 
     match args[0].as_str() {
@@ -143,6 +152,7 @@ fn is_extra_core_invocation(args: &[String]) -> bool {
     false
 }
 
+#[cfg(not(target_os = "linux"))]
 fn auto_run(layout: &Layout) -> Result<(), String> {
     if !is_configured(layout) {
         println!("LLG is not configured yet; running setup with wireguard.conf next to the binary...");
