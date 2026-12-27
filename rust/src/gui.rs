@@ -146,7 +146,7 @@ impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
         let legacy = linux::legacy_throne_db_path();
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
-        let running = linux::throne_running_for_layout(&layout);
+        let running = linux::throne_running_for_layout(&layout) || linux::any_throne_running();
         Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
     }
 

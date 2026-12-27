@@ -176,19 +176,38 @@ pub fn throne_running_for_data_dir(data_dir: &Path) -> bool {
     false
 }
 
+pub fn any_throne_running() -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if !name_text.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        let comm = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+        let comm = comm.trim();
+        if comm == "Throne" || comm == "ThroneCore" {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn throne_running_for_layout(layout: &Layout) -> bool {
     throne_running_for_data_dir(&portable_data_dir(layout))
 }
 
-/// Build the Throne invocation. Throne 1.4.6 supports `--data-dir <dir>` on
-/// Linux (and reads THRONE_DATA_DIR), which keeps its config/DB under LLG's
-/// stable portable data directory instead of `~/.config/Throne`.
+/// Build the Throne invocation. The GUI build of Throne 1.4.6 uses
+/// `-appdata <dir>` to keep its config/DB under LLG's stable portable data
+/// directory instead of `~/.config/Throne` (headless uses `--data-dir`).
 pub fn throne_command(layout: &Layout, throne_exe: &Path) -> Command {
     let mut cmd = Command::new(throne_exe);
     if let Some(dir) = throne_exe.parent() {
         cmd.current_dir(dir);
     }
-    cmd.arg("--data-dir").arg(portable_data_dir(layout));
+    cmd.arg("-appdata").arg(portable_data_dir(layout));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -358,7 +377,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                "--data-dir".to_string(),
+                "-appdata".to_string(),
                 portable_data_dir(&layout).to_string_lossy().to_string()
             ]
         );
