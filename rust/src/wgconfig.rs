@@ -10,6 +10,7 @@ pub struct WgConfig {
     pub private_key: String,
     pub address: Vec<String>,
     pub mtu: u32,
+    #[allow(dead_code)]
     pub configured_mtu: u32,
     pub dns: Vec<String>,
     pub public_key: String,
@@ -231,4 +232,49 @@ fn is_ipv4_cidr(value: &str) -> bool {
         .parse::<u8>()
         .map(|value| value <= 32)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn parse_text(text: &str) -> Result<WgConfig, String> {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("wireguard.conf");
+        fs::write(&path, text).unwrap();
+        parse_wg_config(&path)
+    }
+
+    #[test]
+    fn parses_bracketed_ipv6_endpoint() {
+        let wg = parse_text(
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = [2001:db8::1]:51820\n",
+        )
+        .unwrap();
+        assert_eq!(wg.endpoint_host, "2001:db8::1");
+        assert_eq!(wg.endpoint_port, 51820);
+    }
+
+    #[test]
+    fn parses_crlf_and_missing_preshared_key() {
+        let wg = parse_text(
+            "[Interface]\r\nPrivateKey = priv\r\nAddress = 10.0.0.2/32\r\n[Peer]\r\nPublicKey = pub\r\nEndpoint = vpn.example.com:51820\r\n",
+        )
+        .unwrap();
+        assert_eq!(wg.private_key, "priv");
+        assert_eq!(wg.public_key, "pub");
+        assert_eq!(wg.endpoint_host, "vpn.example.com");
+        assert!(wg.preshared_key.is_empty());
+    }
+
+    #[test]
+    fn missing_required_field_names_the_field() {
+        let err = parse_text(
+            "[Interface]\nPrivateKey = priv\n[Peer]\nPublicKey = pub\nEndpoint = vpn.example.com:51820\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("Address"), "error was: {err}");
+    }
 }

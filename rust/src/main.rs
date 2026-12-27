@@ -1,24 +1,33 @@
 mod assets;
+#[cfg(target_os = "linux")]
 mod deps;
 #[cfg(target_os = "linux")]
 mod gui;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
 mod manifest;
+#[cfg(target_os = "linux")]
+mod ops;
 #[cfg(target_os = "linux")]
 mod throne_db;
 mod wgconfig;
 
 use assets::Layout;
+#[cfg(not(target_os = "linux"))]
 use serde_json::json;
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
-use wgconfig::{parse_wg_config, WgConfig};
+#[cfg(not(target_os = "linux"))]
+use wgconfig::WgConfig;
+use wgconfig::parse_wg_config;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -70,16 +79,37 @@ fn run_cli() -> Result<(), String> {
     match args[0].as_str() {
         "setup" => {
             let wg_arg = parse_setup_args(&args[1..])?;
-            assets::ensure_extracted(&layout)?;
-            setup_client(&layout, wg_arg.as_deref())
+            #[cfg(target_os = "linux")]
+            {
+                return setup_linux_cli(&layout, wg_arg.as_deref());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assets::ensure_extracted(&layout)?;
+                return setup_client(&layout, wg_arg.as_deref());
+            }
         }
         "run" => {
-            assets::ensure_extracted(&layout)?;
-            run_client(&layout)
+            #[cfg(target_os = "linux")]
+            {
+                return run_client_linux(&layout);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assets::ensure_extracted(&layout)?;
+                return run_client(&layout);
+            }
         }
         "status" => {
-            assets::ensure_extracted(&layout)?;
-            print_status(&layout)
+            #[cfg(target_os = "linux")]
+            {
+                return print_status_linux(&layout);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assets::ensure_extracted(&layout)?;
+                return print_status(&layout);
+            }
         }
         "extra-core" => extra_core(&layout, &args[1..]),
         other => Err(format!(
@@ -90,30 +120,27 @@ fn run_cli() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "LossLessGaming (LLG) single-file client
+        "LossLessGaming (LLG) client
 
 Usage:
-  llg setup [--wg-config PATH]   Configure Throne and kernel WireGuard
-  llg run                        Start kernel WireGuard (Windows) and launch Throne
-  llg status                     Show extracted paths and configuration
+  llg                            Open the LLG app on Linux (Windows: configure and start)
+  llg setup [--wg-config PATH]   Install Linux dependencies and apply WireGuard config
+  llg run                        Start Throne (Linux requires setup first)
+  llg status                     Show dependency, config, and Throne state
   llg extra-core Cx Ty           Extra Core launcher (also: llg Cx Ty)
   llg --help | --version
 
-With no arguments, llg configures itself using wireguard.conf next to the
-binary if needed, then starts.
-
-Requirements:
-  - A WireGuard client config named wireguard.conf in the same directory as
-    the llg / llg.exe binary (or pass --wg-config PATH to setup).
-  Windows: WireGuard for Windows installed at
-           C:\\Program Files\\WireGuard\\wireguard.exe and Administrator rights.
-  Linux:   Throne 1.4.6 installed (for example /usr/bin/throne).
+With no arguments on Linux, llg opens the GUI (no terminal needed). In a
+headless session use `llg setup` then `llg run`.
+Windows keeps the single-file embedded flow: a wireguard.conf next to the
+binary and WireGuard for Windows installed. Linux downloads portable Throne,
+speederv2, and sing-box into LLG_HOME/deps from the GUI or `llg setup`.
 
 Environment:
-  LLG_HOME          Override the extracted client directory.
+  LLG_HOME          Override LLG's data directory.
   UDPSPEEDER_VPS_ADDR  Override the VPS address used by the Extra Core.
   THRONE_DATA_DIR   Linux: override Throne's data directory.
-  XDG_CONFIG_HOME   Linux: base directory for Throne's config directory."
+  XDG_CONFIG_HOME   Linux: base directory for legacy Throne config discovery."
     );
 }
 
@@ -162,10 +189,12 @@ fn auto_run(layout: &Layout) -> Result<(), String> {
     run_client(layout)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn is_configured(layout: &Layout) -> bool {
     platform_db_path(layout).is_file()
 }
 
+#[cfg(not(target_os = "linux"))]
 fn platform_db_path(layout: &Layout) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -188,6 +217,7 @@ fn sidecar_wg_config() -> Result<PathBuf, String> {
     Ok(dir.join("wireguard.conf"))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn active_wg_config(layout: &Layout) -> Result<PathBuf, String> {
     let sidecar = sidecar_wg_config()?;
     let runtime = layout.wireguard_conf();
@@ -211,6 +241,7 @@ fn active_wg_config(layout: &Layout) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn setup_client(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
     let sidecar = sidecar_wg_config()?;
     let source = match wg_arg {
@@ -266,6 +297,7 @@ fn setup_client(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn check_throne_not_running() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -273,15 +305,10 @@ fn check_throne_not_running() -> Result<(), String> {
             return Err("Throne is running. Close it completely before running setup.".to_string());
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        if throne_running_linux() {
-            return Err("Throne is running. Close it completely before running setup.".to_string());
-        }
-    }
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn save_active_wg_config(source: &Path, bundle: &Path) -> Result<(), String> {
     let src = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
     let dst = fs::canonicalize(bundle).unwrap_or_else(|_| bundle.to_path_buf());
@@ -300,6 +327,7 @@ fn save_active_wg_config(source: &Path, bundle: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn write_endpoint_json(path: &Path, vps_addr: &str, wg: &WgConfig) -> Result<(), String> {
     let value = json!({
         "vps_addr": vps_addr,
@@ -319,12 +347,14 @@ fn write_endpoint_json(path: &Path, vps_addr: &str, wg: &WgConfig) -> Result<(),
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(suffix);
     PathBuf::from(value)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn prepare_throne_db(layout: &Layout, db_path: &Path) -> Result<(), String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)
@@ -366,10 +396,12 @@ fn prepare_throne_db(layout: &Layout, db_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn exe_path_for_db(layout: &Layout) -> String {
     layout.self_exe.to_string_lossy().replace('\\', "/")
 }
 
+#[cfg(not(target_os = "linux"))]
 fn sql_lit(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
@@ -391,6 +423,7 @@ WHERE process_name_json IS NOT NULL
   );"
 }
 
+#[cfg(not(target_os = "linux"))]
 fn settings_sql(exe_path: &str, remote_dns: &str) -> Vec<String> {
     let paths_json = serde_json::to_string(&vec![exe_path.to_string()])
         .unwrap_or_else(|_| "[]".to_string());
@@ -510,95 +543,11 @@ fn setup_windows(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn setup_linux(
-    layout: &Layout,
-    wg: &WgConfig,
-    vps_addr: &str,
-    remote_dns: &str,
-) -> Result<(), String> {
-    let db_path = throne_db_path_linux();
-    prepare_throne_db(layout, &db_path)?;
-
-    let exe_path = exe_path_for_db(layout);
-    let addresses_json =
-        serde_json::to_string(&wg.address).map_err(|err| format!("failed to serialize addresses: {err}"))?;
-    let peer = json!({
-        "address": "127.0.0.1",
-        "port": 3333,
-        "public_key": wg.public_key,
-        "pre_shared_key": wg.preshared_key,
-        "persistent_keepalive_interval": wg.keepalive,
-    });
-    let peers_json = serde_json::to_string(&vec![peer])
-        .map_err(|err| format!("failed to serialize WireGuard peers: {err}"))?;
-
-    let mut statements = vec!["BEGIN IMMEDIATE;".to_string()];
-    statements.push(format!(
-        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.type', 'wireguard', '$.tag', 'llg-wg', '$.system', json('true'), '$.address', json({}), '$.mtu', {}, '$.private_key', {}, '$.peers', json({})), updated_at = strftime('%s','now') WHERE id = 64;",
-        sql_lit(&addresses_json),
-        wg.mtu,
-        sql_lit(&wg.private_key),
-        sql_lit(&peers_json)
-    ));
-    statements.push(format!(
-        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', {}) WHERE type = 'extracore';",
-        sql_lit(&exe_path)
-    ));
-    statements.extend(settings_sql(&exe_path, remote_dns));
-    statements.push("COMMIT;".to_string());
-    let sql = statements.join("\n");
-
-    sqlite_exec_linux(&db_path, &sql)?;
-    let count = sqlite_count_linux(&db_path, &exe_path)?;
-
-    println!();
-    println!("Throne portable setup complete.");
-    println!("WireGuard config: {}", layout.wireguard_conf().display());
-    println!("Address(es): {}", wg.address.join(", "));
-    println!(
-        "Endpoint: {}:{} -> VPS address {}",
-        wg.endpoint_host, wg.endpoint_port, vps_addr
-    );
-    println!("MTU: {}  Keepalive: {}s", wg.mtu, wg.keepalive);
-    if wg.configured_mtu != wg.mtu {
-        println!(
-            "  (clamped from {} to {} for UDPspeeder overhead)",
-            wg.configured_mtu, wg.mtu
-        );
-    }
-    println!(
-        "Keys: private=present peer-public=present preshared={}",
-        if wg.preshared_key.is_empty() {
-            "absent"
-        } else {
-            "present"
-        }
-    );
-    println!("Remote DNS: {remote_dns}");
-    println!("Configured Extra Core profiles: {count} / 64");
-    println!("Database: {}", db_path.display());
-    println!("Launcher: {}", layout.self_exe.display());
-    println!();
-    println!("Next steps:");
-    println!(
-        "  1. Run `{} run` (or `{}`), or start Throne 1.4.6 and use the configured profiles.",
-        layout.self_exe.display(),
-        layout.self_exe.display()
-    );
-    println!("  2. Make sure 'Tun mode' is ticked.");
-    println!("  3. Pick a Server T0..T7 tab and a C0-Sx..C7-Sx row, then click Start.");
-    Ok(())
-}
-
+#[cfg(not(target_os = "linux"))]
 fn run_client(layout: &Layout) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         return run_windows(layout);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return run_linux(layout);
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
@@ -679,36 +628,7 @@ fn run_windows(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn run_linux(layout: &Layout) -> Result<(), String> {
-    let db_path = throne_db_path_linux();
-    if !db_path.is_file() {
-        return Err("Throne is not configured yet. Run `llg setup` first.".to_string());
-    }
-
-    let candidates = ["/usr/bin/throne", "/opt/Throne/Throne"];
-    let program = candidates
-        .iter()
-        .map(Path::new)
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            "Throne 1.4.6 is not installed (expected /usr/bin/throne or /opt/Throne/Throne)."
-                .to_string()
-        })?;
-
-    let mut cmd = Command::new(program);
-    if program == Path::new("/opt/Throne/Throne") {
-        cmd.arg("-appdata");
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    cmd.spawn()
-        .map_err(|err| format!("failed to start Throne ({}): {}", program.display(), err))?;
-    let _ = layout;
-    Ok(())
-}
-
+#[cfg(not(target_os = "linux"))]
 fn print_status(layout: &Layout) -> Result<(), String> {
     println!("LLG {} ({})", VERSION, env::consts::OS);
     println!("Home: {}", layout.home.display());
@@ -756,6 +676,154 @@ fn print_status(layout: &Layout) -> Result<(), String> {
             if conf.is_file() { "present" } else { "missing" }
         );
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn print_install_event(event: deps::InstallEvent, last_pct: &mut Option<u64>) {
+    match event {
+        deps::InstallEvent::Started { component } => {
+            println!("Installing {component}...");
+            *last_pct = None;
+        }
+        deps::InstallEvent::Downloading {
+            component,
+            downloaded,
+            total,
+        } => {
+            if let Some(total) = total.filter(|total| *total > 0) {
+                let pct = (downloaded.saturating_mul(100) / total).min(100);
+                let bucket = pct / 10 * 10;
+                if *last_pct != Some(bucket) || downloaded == total {
+                    println!("  {component}: {pct}%");
+                    *last_pct = Some(bucket);
+                }
+            }
+        }
+        deps::InstallEvent::Verifying { component } => {
+            println!("  {component}: verifying checksum...");
+        }
+        deps::InstallEvent::Extracting { component } => {
+            println!("  {component}: extracting...");
+        }
+        deps::InstallEvent::Done { component } => {
+            println!("  {component}: ready");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> {
+    let source = match wg_arg {
+        Some(path) => PathBuf::from(path),
+        None => crate::sidecar_wg_config()?,
+    };
+    if !source.is_file() {
+        return Err(format!(
+            "WireGuard config not found: {}. Place wireguard.conf in the same directory as the binary, or pass --wg-config PATH.",
+            source.display()
+        ));
+    }
+    parse_wg_config(&source)?;
+    let manifest = manifest::Manifest::embedded()?;
+    ops::ensure_throne_closed(linux::throne_running())?;
+    let mut last_pct = None;
+    ops::ensure_deps_installed(layout, &manifest, &mut |event| {
+        print_install_event(event, &mut last_pct);
+    })?;
+    let outcome = ops::import_wireguard_config(layout, &source).map_err(|err| {
+        if err.contains("Reset to defaults") {
+            format!("{err} Open the LLG app and use Reset to defaults.")
+        } else {
+            err
+        }
+    })?;
+    let db = linux::portable_throne_db_path(layout);
+    println!();
+    println!("LLG Linux setup complete.");
+    println!("WireGuard config: {}", layout.wireguard_conf().display());
+    println!("Address(es): {}", outcome.wg.address.join(", "));
+    println!(
+        "Endpoint: {}:{} -> VPS address {}",
+        outcome.wg.endpoint_host, outcome.wg.endpoint_port, outcome.vps_addr
+    );
+    println!("MTU: {}  Keepalive: {}s", outcome.wg.mtu, outcome.wg.keepalive);
+    println!("Throne database: {}", db.display());
+    println!("Dependencies: {}", deps::deps_root(layout).display());
+    println!();
+    println!("Next steps:");
+    println!("  1. Run `llg` to open the LLG app, then click Start Throne, or run `llg run`.");
+    println!("  2. In Throne: tick Tun mode, pick a Server T0..T7 tab and Cx-Sy row, then click Start.");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_client_linux(layout: &Layout) -> Result<(), String> {
+    let manifest = manifest::Manifest::embedded()?;
+    ops::start_throne(layout, &manifest)
+}
+
+#[cfg(target_os = "linux")]
+fn print_status_linux(layout: &Layout) -> Result<(), String> {
+    println!("LLG {} ({})", VERSION, env::consts::OS);
+    println!("Home: {}", layout.home.display());
+    println!("Dependencies: {}", deps::deps_root(layout).display());
+    match manifest::Manifest::embedded() {
+        Ok(manifest) => {
+            for name in ["throne", "speederv2", "sing-box"] {
+                let target = manifest
+                    .components
+                    .get(name)
+                    .map(|component| component.version.as_str())
+                    .unwrap_or("missing");
+                let installed = deps::installed_version(layout, name);
+                let ready = manifest
+                    .components
+                    .get(name)
+                    .map(|component| deps::is_ready(layout, name, component))
+                    .unwrap_or(false);
+                println!(
+                    "  {name}: installed={} manifest={} ({})",
+                    installed.as_deref().unwrap_or("none"),
+                    target,
+                    if ready { "ready" } else { "needs setup" }
+                );
+            }
+        }
+        Err(err) => println!("  manifest unavailable: {err}"),
+    }
+    let config_path = layout.wireguard_conf();
+    println!(
+        "WireGuard config: {} ({})",
+        config_path.display(),
+        if config_path.is_file() { "present" } else { "missing" }
+    );
+    if let Some(wg) = ops::config_summary(layout) {
+        println!("WireGuard address: {}", wg.address.join(", "));
+        println!(
+            "WireGuard endpoint: {}:{} (VPS {})",
+            wg.endpoint_host,
+            wg.endpoint_port,
+            wg.resolve_vps_addr()
+        );
+        println!("WireGuard MTU: {}  keepalive: {}", wg.mtu, wg.keepalive);
+    }
+    let db = linux::portable_throne_db_path(layout);
+    println!(
+        "Throne database: {} ({})",
+        db.display(),
+        if ops::config_summary(layout).is_some() && throne_db::is_configured(&db) {
+            "configured"
+        } else if db.is_file() {
+            "not configured"
+        } else {
+            "missing"
+        }
+    );
+    println!(
+        "Throne running: {}",
+        if linux::throne_running() { "yes" } else { "no" }
+    );
     Ok(())
 }
 
@@ -851,13 +919,24 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
 
     assets::ensure_extracted(layout)?;
 
-    let (speed_path, sing_path) = layout.extra_core_binaries();
-    if !speed_path.is_file() || !sing_path.is_file() {
-        return Err(format!(
-            "missing speederv2/sing-box under {}",
-            layout.bin_dir.display()
-        ));
-    }
+    #[cfg(target_os = "linux")]
+    let (speed_path, sing_path) = {
+        let missing = || "missing speederv2/sing-box; run `llg setup` or open the LLG app".to_string();
+        let speed = deps::component_exe(layout, "speederv2", "speederv2").ok_or_else(missing)?;
+        let sing = deps::component_exe(layout, "sing-box", "sing-box").ok_or_else(missing)?;
+        (speed, sing)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (speed_path, sing_path) = {
+        let (speed, sing) = layout.extra_core_binaries();
+        if !speed.is_file() || !sing.is_file() {
+            return Err(format!(
+                "missing speederv2/sing-box under {}",
+                layout.bin_dir.display()
+            ));
+        }
+        (speed, sing)
+    };
     let config_path = layout.dummy_socks_json();
     if !config_path.is_file() {
         return Err(format!("missing config: {}", config_path.display()));
@@ -986,74 +1065,6 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
         let _ = sing.wait();
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn throne_running_linux() -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if !name_text.chars().all(|ch| ch.is_ascii_digit()) {
-            continue;
-        }
-        let comm = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        let comm = comm.trim();
-        if comm == "Throne" || comm == "ThroneCore" {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn throne_data_dir_linux() -> PathBuf {
-    if let Ok(value) = env::var("THRONE_DATA_DIR") {
-        if !value.trim().is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    let base = env::var("XDG_CONFIG_HOME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var("HOME").unwrap_or_else(|_| ".".to_string())).join(".config")
-        });
-    base.join("Throne")
-}
-
-#[cfg(target_os = "linux")]
-fn throne_db_path_linux() -> PathBuf {
-    throne_data_dir_linux().join("config").join("throne.db")
-}
-
-#[cfg(target_os = "linux")]
-fn sqlite_exec_linux(db_path: &Path, sql: &str) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(db_path)
-        .map_err(|err| format!("failed to open Throne database {}: {}", db_path.display(), err))?;
-    conn.execute_batch(sql)
-        .map_err(|err| format!("failed to apply configuration to Throne database: {err}"))?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn sqlite_count_linux(db_path: &Path, exe_path: &str) -> Result<usize, String> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|err| format!("failed to open Throne database {}: {}", db_path.display(), err))?;
-    let count: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM profiles WHERE type='extracore' AND json_extract(outbound_json, '$.extra_core_path') = ?1",
-            rusqlite::params![exe_path],
-            |row| row.get(0),
-        )
-        .map_err(|err| format!("failed to verify Extra Core profiles: {err}"))?;
-    Ok(count as usize)
 }
 
 #[cfg(target_os = "windows")]

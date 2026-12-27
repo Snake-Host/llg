@@ -1,0 +1,300 @@
+//! Shared high-level operations for the Linux CLI and GUI.
+
+use crate::assets::{self, Layout};
+use crate::deps;
+use crate::linux;
+use crate::manifest::Manifest;
+use crate::throne_db;
+use crate::wgconfig::{self, WgConfig};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct ApplyOutcome {
+    pub wg: WgConfig,
+    pub vps_addr: String,
+}
+
+pub fn ensure_throne_closed(running: bool) -> Result<(), String> {
+    if running {
+        Err("Throne is running. Close it completely, then try again.".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
+    let wg = wgconfig::parse_wg_config(source)?;
+    let vps_addr = wg.resolve_vps_addr();
+    ensure_throne_closed(linux::throne_running())?;
+    assets::ensure_extracted(layout)?;
+
+    let saved = layout.wireguard_conf();
+    fs::copy(source, &saved)
+        .map_err(|err| format!("failed to save {}: {}", saved.display(), err))?;
+    assets::set_file_mode(&saved, false, true)
+        .map_err(|err| format!("failed to set permissions on {}: {}", saved.display(), err))?;
+
+    if let Ok(sidecar) = crate::sidecar_wg_config() {
+        let src_canonical = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        let sidecar_canonical =
+            fs::canonicalize(&sidecar).unwrap_or_else(|_| sidecar.clone());
+        if src_canonical != sidecar_canonical && fs::copy(source, &sidecar).is_ok() {
+            let _ = assets::set_file_mode(&sidecar, false, true);
+        }
+    }
+
+    let db = linux::portable_throne_db_path(layout);
+    if !db.is_file() {
+        let legacy = linux::legacy_throne_db_path();
+        linux::migrate_legacy_db(layout, legacy.as_deref())?;
+    }
+    if !db.is_file() {
+        throne_db::reset_to_template(&db, &layout.template_db())?;
+    }
+    throne_db::apply_wireguard(
+        &db,
+        &layout.endpoint_json(),
+        &layout.self_exe,
+        &wg,
+        &vps_addr,
+    )?;
+    Ok(ApplyOutcome { wg, vps_addr })
+}
+
+#[allow(dead_code)]
+pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
+    ensure_throne_closed(linux::throne_running())?;
+    assets::ensure_extracted(layout)?;
+    let db = linux::portable_throne_db_path(layout);
+    let backup = throne_db::reset_to_template(&db, &layout.template_db())?;
+    let saved = layout.wireguard_conf();
+    if saved.is_file() {
+        let wg = wgconfig::parse_wg_config(&saved)?;
+        let vps_addr = wg.resolve_vps_addr();
+        throne_db::apply_wireguard(
+            &db,
+            &layout.endpoint_json(),
+            &layout.self_exe,
+            &wg,
+            &vps_addr,
+        )?;
+    }
+    Ok(backup)
+}
+
+pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> {
+    for name in ["throne", "speederv2", "sing-box"] {
+        let component = manifest
+            .components
+            .get(name)
+            .ok_or_else(|| format!("manifest has no component '{name}'"))?;
+        if !deps::is_ready(layout, name, component) {
+            return Err(
+                "Dependencies are not installed. Run `llg setup` or use the LLG app's setup/update button first."
+                    .to_string(),
+            );
+        }
+    }
+    let db = linux::portable_throne_db_path(layout);
+    if !throne_db::is_configured(&db) {
+        return Err(
+            "Throne is not configured yet. Import a WireGuard config first (run `llg setup` or use the LLG app)."
+                .to_string(),
+        );
+    }
+    let throne_component = manifest.components.get("throne").unwrap();
+    let launcher = throne_component
+        .paths
+        .iter()
+        .find(|path| {
+            Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name == "Throne")
+                .unwrap_or(false)
+        })
+        .or_else(|| throne_component.paths.first())
+        .ok_or_else(|| "manifest throne component has no executable paths".to_string())?;
+    let throne_exe = deps::component_exe(layout, "throne", launcher)
+        .ok_or_else(|| "missing Throne executable; run `llg setup` or open the LLG app".to_string())?;
+    linux::launch_throne(layout, &throne_exe)
+}
+
+pub fn ensure_deps_installed(
+    layout: &Layout,
+    manifest: &Manifest,
+    on_event: &mut dyn FnMut(deps::InstallEvent),
+) -> Result<(), String> {
+    deps::ensure_installed(
+        layout,
+        manifest,
+        &["throne", "speederv2", "sing-box"],
+        on_event,
+    )
+}
+
+#[allow(dead_code)]
+pub fn update_dependencies(
+    layout: &Layout,
+    manifest: &Manifest,
+    on_event: &mut dyn FnMut(deps::InstallEvent),
+) -> Result<Vec<String>, String> {
+    deps::update_installed(layout, manifest, on_event)
+}
+
+pub fn config_summary(layout: &Layout) -> Option<WgConfig> {
+    let path = layout.wireguard_conf();
+    if !path.is_file() {
+        return None;
+    }
+    wgconfig::parse_wg_config(&path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::Layout;
+    use crate::manifest::Manifest;
+    use rusqlite::Connection;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+
+    fn template_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db")
+    }
+
+    fn test_layout(tmp: &TempDir) -> Layout {
+        Layout::new(tmp.path().join("home"))
+    }
+
+    fn valid_conf_text() -> String {
+        "[Interface]\r\nPrivateKey = test-private-key\r\nAddress = 10.0.0.2/32\r\nMTU = 1420\r\n[Peer]\r\nPublicKey = test-peer-public\r\nEndpoint = [2001:db8::1]:51820\r\nPersistentKeepalive = 25\r\n".to_string()
+    }
+
+    fn write_conf(tmp: &TempDir, name: &str, text: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn seed_custom(db: &Path) {
+        let conn = Connection::open(db).unwrap();
+        conn.execute(
+            "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 99, 'Minecraft', '[\"javaw.exe\"]', 64)",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn custom_rule_count(db: &Path) -> i64 {
+        let conn = Connection::open(db).unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM route_rules WHERE name = 'Minecraft'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn backup_count(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .contains(".backup-")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn ensure_throne_closed_refuses_running_message() {
+        let err = ensure_throne_closed(true).unwrap_err();
+        assert_eq!(err, "Throne is running. Close it completely, then try again.");
+        assert!(ensure_throne_closed(false).is_ok());
+    }
+
+    #[test]
+    fn import_valid_config_creates_db_and_preserves_customisations() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let db = crate::linux::portable_throne_db_path(&layout);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        fs::copy(template_path(), &db).unwrap();
+        seed_custom(&db);
+
+        let source = write_conf(&tmp, "input.conf", &valid_conf_text());
+        let outcome = import_wireguard_config(&layout, &source).unwrap();
+        assert_eq!(outcome.vps_addr, "2001:db8::1");
+        assert_eq!(outcome.wg.endpoint_host, "2001:db8::1");
+        assert_eq!(outcome.wg.endpoint_port, 51820);
+        assert!(outcome.wg.preshared_key.is_empty());
+        assert!(crate::throne_db::is_configured(&db));
+        assert_eq!(custom_rule_count(&db), 1);
+
+        let saved = layout.wireguard_conf();
+        assert!(saved.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&saved).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn import_invalid_config_changes_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
+        import_wireguard_config(&layout, &source).unwrap();
+        let saved = layout.wireguard_conf();
+        let db = crate::linux::portable_throne_db_path(&layout);
+        let saved_before = fs::read(&saved).unwrap();
+        let db_before = fs::read(&db).unwrap();
+        let backups_before = backup_count(db.parent().unwrap());
+
+        let bad = write_conf(
+            &tmp,
+            "bad.conf",
+            "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = peer\nEndpoint = 203.0.113.1:51820\n",
+        );
+        let err = import_wireguard_config(&layout, &bad).unwrap_err();
+        assert!(err.contains("PrivateKey"), "error was: {err}");
+        assert_eq!(fs::read(&saved).unwrap(), saved_before);
+        assert_eq!(fs::read(&db).unwrap(), db_before);
+        assert_eq!(backup_count(db.parent().unwrap()), backups_before);
+    }
+
+    #[test]
+    fn reset_restores_template_and_reapplies_saved_config() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
+        import_wireguard_config(&layout, &source).unwrap();
+        let db = crate::linux::portable_throne_db_path(&layout);
+        seed_custom(&db);
+        assert_eq!(custom_rule_count(&db), 1);
+
+        let backup = reset_to_defaults(&layout).unwrap();
+        assert!(backup.is_some());
+        assert_eq!(custom_rule_count(&db), 0);
+        assert!(crate::throne_db::is_configured(&db));
+    }
+
+    #[test]
+    fn start_throne_fails_without_deps() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let manifest = Manifest::embedded().unwrap();
+        let err = start_throne(&layout, &manifest).unwrap_err();
+        assert!(err.to_lowercase().contains("setup") || err.to_lowercase().contains("update"));
+    }
+}
