@@ -171,7 +171,6 @@ impl WgConfig {
         format!("https://{}/dns-query", dns_ip)
     }
 
-    #[cfg(target_os = "windows")]
     pub fn effective_keepalive_windows(&self) -> u32 {
         if self.keepalive == 0 {
             30
@@ -181,7 +180,6 @@ impl WgConfig {
     }
 
     /// Build the WireGuard for Windows kernel tunnel config (`llg-wg.conf`).
-    #[cfg(target_os = "windows")]
     pub fn render_kernel_config(&self, peer_address: &str) -> Result<String, String> {
         let ipv4_addrs: Vec<&str> = self
             .address
@@ -220,7 +218,6 @@ fn is_ipv4(value: &str) -> bool {
     parts.len() == 4 && parts.iter().all(|part| part.parse::<u8>().is_ok())
 }
 
-#[cfg(target_os = "windows")]
 fn is_ipv4_cidr(value: &str) -> bool {
     let Some((addr, prefix)) = value.trim().split_once('/') else {
         return false;
@@ -267,6 +264,23 @@ mod tests {
         assert_eq!(wg.public_key, "pub");
         assert_eq!(wg.endpoint_host, "vpn.example.com");
         assert!(wg.preshared_key.is_empty());
+    }
+
+    #[test]
+    fn render_kernel_config_uses_peer_and_ipv4_address() {
+        let wg = parse_text(
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\nMTU = 1420\n[Peer]\nPublicKey = pub\nPresharedKey = psk\nEndpoint = vpn.example.com:51820\nPersistentKeepalive = 25\n",
+        )
+        .unwrap();
+        let text = wg.render_kernel_config("192.168.1.50").unwrap();
+        assert!(text.contains("PrivateKey = priv"));
+        assert!(text.contains("Address = 10.0.0.2/32"));
+        assert!(text.contains("MTU = 1400"));
+        assert!(text.contains("Table = off"));
+        assert!(text.contains("PresharedKey = psk"));
+        assert!(text.contains("AllowedIPs = 0.0.0.0/0"));
+        assert!(text.contains("Endpoint = 192.168.1.50:3333"));
+        assert!(text.contains("PersistentKeepalive = 25"));
     }
 
     #[test]

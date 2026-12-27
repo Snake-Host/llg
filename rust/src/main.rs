@@ -1089,7 +1089,7 @@ fn extra_core(layout: &Layout, raw_args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-mod win {
+pub(crate) mod win {
     use super::*;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
@@ -1152,7 +1152,7 @@ mod win {
         Ok(())
     }
 
-    fn run_powershell(script: &str) -> Result<String, String> {
+    pub(crate) fn run_powershell(script: &str) -> Result<String, String> {
         let mut cmd = Command::new("powershell.exe");
         cmd.args([
             "-NoProfile",
