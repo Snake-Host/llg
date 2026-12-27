@@ -7,7 +7,7 @@ Thanks for your interest in improving LossLessGaming (LLG). Contributions are we
 - For larger changes or new features, open an issue first so we can agree on the approach.
 - Do not commit secrets or private configuration: never include `wireguard.conf`, `endpoint.json`, `llg-wg.conf`, Throne runtime databases, or server WireGuard keys/state.
 - For security vulnerabilities, please report them privately by email to [mzbekaddour@gmail.com](mailto:mzbekaddour@gmail.com) instead of opening a public issue.
-- Keep changes consistent with the existing structure and style, and update the README, `dist/README.md`, or wiki when behavior or setup changes.
+- Keep changes consistent with the existing structure and style, and update the README, `dist/README.md`, or pages under `docs/` when behavior or setup changes.
 
 ## Contributor License Agreement
 
@@ -30,8 +30,7 @@ cargo test --locked
 For script changes, run syntax checks where possible:
 
 ```bash
-python3 -m py_compile client/linux/throne-udpspeeder
-bash -n client/linux/setup-linux.sh rust/build.sh server/vps-start.sh \
+bash -n rust/build.sh server/vps-start.sh \
   server/LossLessGaming/udpspeeder/container-start.sh \
   server/LossLessGaming/wg-easy/entrypoint.sh
 ```

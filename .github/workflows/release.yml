@@ -15,10 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Validate legacy launchers and server scripts
+      - name: Validate server and build scripts
         run: |
-          python3 -m py_compile client/linux/throne-udpspeeder
-          bash -n client/linux/setup-linux.sh rust/build.sh server/vps-start.sh \
+          bash -n rust/build.sh server/vps-start.sh \
             server/LossLessGaming/udpspeeder/container-start.sh \
             server/LossLessGaming/wg-easy/entrypoint.sh
       - name: Check and test Rust project
@@ -38,17 +37,56 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Install Windows cross-build tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm build-essential
           cargo install cargo-xwin --locked
+      - name: Build speederv2 runtime asset
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          tar xzf server/LossLessGaming/udpspeeder/udpspeeder-20261202.0.tar.gz -C "$WORK" --strip-components=1
+          (
+            cd "$WORK"
+            touch git_version
+            printf 'const char * const gitversion = "20261202.0";\n' > git_version.h
+            sed -i 's/-ggdb//' makefile
+            sed -i 's/-static//' makefile
+            make
+          )
+          mkdir -p dist
+          tar --sort=name --mtime='UTC 2026-12-02' --owner=0 --group=0 --numeric-owner -C "$WORK" -cf - speederv2 | gzip -n > dist/llg-speederv2-linux-x86_64.tar.gz
+      - name: Pin speederv2 hash in runtime manifest
+        run: |
+          HASH=$(sha256sum dist/llg-speederv2-linux-x86_64.tar.gz | awk '{print $1}')
+          python3 - "$HASH" <<'PY'
+          import json, sys
+          path = 'client/runtime-manifest.json'
+          with open(path) as f:
+              data = json.load(f)
+          data['components']['speederv2']['sha256'] = sys.argv[1]
+          with open(path, 'w') as f:
+              json.dump(data, f, indent=2)
+              f.write('\n')
+          PY
       - name: Build Linux and Windows binaries
         run: ./rust/build.sh
       - name: Generate checksums
         run: |
           cd dist
           sha256sum llg-linux-x86_64 llg-windows-x86_64.exe > SHA256SUMS
+      - name: Publish runtime dependency release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: runtime
+          name: LLG runtime dependencies
+          prerelease: true
+          generate_release_notes: false
+          overwrite_files: true
+          files: |
+            dist/llg-speederv2-linux-x86_64.tar.gz
+            client/runtime-manifest.json
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
