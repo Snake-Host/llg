@@ -4,7 +4,7 @@ mod deps;
 #[cfg(target_os = "linux")]
 mod gui;
 #[cfg(target_os = "linux")]
-mod linux;
+mod platform;
 #[cfg(target_os = "linux")]
 mod manifest;
 #[cfg(target_os = "linux")]
@@ -729,7 +729,7 @@ fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> 
     }
     parse_wg_config(&source)?;
     let manifest = manifest::Manifest::embedded()?;
-    ops::ensure_throne_closed(linux::throne_running_for_layout(layout))?;
+    ops::ensure_throne_closed(platform::throne_running_for_layout(layout))?;
     let mut last_pct = None;
     ops::ensure_deps_installed(layout, &manifest, &mut |event| {
         print_install_event(event, &mut last_pct);
@@ -741,7 +741,7 @@ fn setup_linux_cli(layout: &Layout, wg_arg: Option<&str>) -> Result<(), String> 
             err
         }
     })?;
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     println!();
     println!("LLG Linux setup complete.");
     println!("WireGuard config: {}", layout.wireguard_conf().display());
@@ -811,7 +811,7 @@ fn print_status_linux(layout: &Layout) -> Result<(), String> {
         );
         println!("WireGuard MTU: {}  keepalive: {}", wg.mtu, wg.keepalive);
     }
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     println!(
         "Throne database: {} ({})",
         db.display(),
@@ -825,9 +825,9 @@ fn print_status_linux(layout: &Layout) -> Result<(), String> {
     );
     println!(
         "Throne running: {}",
-        if linux::throne_running_for_layout(layout) { "yes" } else { "no" }
+        if platform::throne_running_for_layout(layout) { "yes" } else { "no" }
     );
-    for note in linux::prerequisite_guidance() {
+    for note in platform::prerequisite_guidance() {
         println!("Note: {note}");
     }
     Ok(())

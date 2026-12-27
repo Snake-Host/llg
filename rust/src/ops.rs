@@ -2,7 +2,7 @@
 
 use crate::assets::{self, Layout};
 use crate::deps;
-use crate::linux;
+use crate::platform;
 use crate::manifest::Manifest;
 use crate::throne_db;
 use crate::wgconfig::{self, WgConfig};
@@ -67,7 +67,7 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
-    import_wireguard_config_with_running(layout, source, linux::throne_running_for_layout(layout))
+    import_wireguard_config_with_running(layout, source, platform::throne_running_for_layout(layout))
 }
 
 pub(crate) fn import_wireguard_config_with_running(
@@ -82,10 +82,10 @@ pub(crate) fn import_wireguard_config_with_running(
     ensure_throne_closed(throne_running)?;
     assets::ensure_extracted(layout)?;
 
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
-        let legacy = linux::legacy_throne_db_path();
-        linux::migrate_legacy_db(layout, legacy.as_deref())?;
+        let legacy = platform::legacy_throne_db_path();
+        platform::migrate_legacy_db(layout, legacy.as_deref())?;
     }
     if !db.is_file() {
         throne_db::reset_to_template(&db, &layout.template_db())?;
@@ -112,7 +112,7 @@ pub(crate) fn import_wireguard_config_with_running(
 
 #[allow(dead_code)]
 pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
-    reset_to_defaults_with_running(layout, linux::throne_running_for_layout(layout))
+    reset_to_defaults_with_running(layout, platform::throne_running_for_layout(layout))
 }
 
 pub(crate) fn reset_to_defaults_with_running(
@@ -121,7 +121,7 @@ pub(crate) fn reset_to_defaults_with_running(
 ) -> Result<Option<PathBuf>, String> {
     ensure_throne_closed(throne_running)?;
     assets::ensure_extracted(layout)?;
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     let backup = throne_db::reset_to_template(&db, &layout.template_db())?;
     let saved = layout.wireguard_conf();
     if saved.is_file() {
@@ -151,7 +151,7 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
             );
         }
     }
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !throne_db::is_configured(&db) {
         return Err(
             "Throne is not configured yet. Import a WireGuard config first (run `llg setup` or use the LLG app)."
@@ -173,11 +173,11 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
         .ok_or_else(|| "manifest throne component has no executable paths".to_string())?;
     let throne_exe = deps::component_exe(layout, "throne", launcher)
         .ok_or_else(|| "missing Throne executable; run `llg setup` or open the LLG app".to_string())?;
-    linux::launch_throne(layout, &throne_exe)
+    platform::launch_throne(layout, &throne_exe)
 }
 
 pub fn stop_throne(layout: &Layout) -> Result<(), String> {
-    linux::stop_throne_for_layout(layout)
+    platform::stop_throne_for_layout(layout)
 }
 
 pub fn ensure_deps_installed(
@@ -210,7 +210,7 @@ pub fn config_summary(layout: &Layout) -> Option<WgConfig> {
 }
 
 pub fn list_routed_apps(layout: &Layout) -> Result<Vec<throne_db::RoutedApp>, String> {
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
         return Ok(Vec::new());
     }
@@ -229,7 +229,7 @@ pub fn add_routed_app(
         name,
         kind,
         value,
-        linux::throne_running_for_layout(layout),
+        platform::throne_running_for_layout(layout),
     )
 }
 
@@ -241,7 +241,7 @@ pub(crate) fn add_routed_app_with_running(
     throne_running: bool,
 ) -> Result<(), String> {
     ensure_throne_closed(throne_running)?;
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
         return Err(format!(
             "Throne database not found: {}. Run setup first or use Reset to defaults.",
@@ -256,7 +256,7 @@ pub fn remove_routed_app(layout: &Layout, rule_order: i64) -> Result<(), String>
     remove_routed_app_with_running(
         layout,
         rule_order,
-        linux::throne_running_for_layout(layout),
+        platform::throne_running_for_layout(layout),
     )
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn remove_routed_app_with_running(
     throne_running: bool,
 ) -> Result<(), String> {
     ensure_throne_closed(throne_running)?;
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
         return Err(format!(
             "Throne database not found: {}. Run setup first or use Reset to defaults.",
@@ -277,7 +277,7 @@ pub(crate) fn remove_routed_app_with_running(
 }
 
 pub fn get_tier_selection(layout: &Layout) -> Result<Option<throne_db::TierSelection>, String> {
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
         return Ok(None);
     }
@@ -292,7 +292,7 @@ pub fn set_tier_selection(
     set_tier_selection_with_running(
         layout,
         selection,
-        linux::throne_running_for_layout(layout),
+        platform::throne_running_for_layout(layout),
     )
 }
 
@@ -302,7 +302,7 @@ pub(crate) fn set_tier_selection_with_running(
     throne_running: bool,
 ) -> Result<(), String> {
     ensure_throne_closed(throne_running)?;
-    let db = linux::portable_throne_db_path(layout);
+    let db = platform::portable_throne_db_path(layout);
     throne_db::set_tier_selection(&db, selection)
 }
 
@@ -380,7 +380,7 @@ mod tests {
     fn import_valid_config_creates_db_and_preserves_customisations() {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         fs::copy(template_path(), &db).unwrap();
         seed_custom(&db);
@@ -411,7 +411,7 @@ mod tests {
         let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
         import_wireguard_config_with_running(&layout, &source, false).unwrap();
         let saved = layout.wireguard_conf();
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         let saved_before = fs::read(&saved).unwrap();
         let db_before = fs::read(&db).unwrap();
         let backups_before = backup_count(db.parent().unwrap());
@@ -450,7 +450,7 @@ mod tests {
         fs::create_dir_all(saved.parent().unwrap()).unwrap();
         fs::write(&saved, &valid_conf_text()).unwrap();
         let before = fs::read(&saved).unwrap();
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         let conn = Connection::open(&db).unwrap();
         conn.execute("CREATE TABLE other (id INTEGER)", []).unwrap();
@@ -467,7 +467,7 @@ mod tests {
         let layout = test_layout(&tmp);
         let source = write_conf(&tmp, "valid.conf", &valid_conf_text());
         import_wireguard_config_with_running(&layout, &source, false).unwrap();
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         seed_custom(&db);
         assert_eq!(custom_rule_count(&db), 1);
 
@@ -511,7 +511,7 @@ mod tests {
     fn app_routing_ops_flow_requires_throne_closed() {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         fs::copy(template_path(), &db).unwrap();
         let before = fs::read(&db).unwrap();
@@ -552,7 +552,7 @@ mod tests {
     fn tier_ops_require_throne_closed() {
         let tmp = TempDir::new().unwrap();
         let layout = test_layout(&tmp);
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         fs::copy(template_path(), &db).unwrap();
         let before = fs::read(&db).unwrap();

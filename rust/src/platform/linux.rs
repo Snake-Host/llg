@@ -1,5 +1,6 @@
 //! Linux-specific portable Throne paths, migration, and launch helpers.
 
+use super::RunningProcess;
 use crate::assets::{self, Layout};
 use std::env;
 use std::fs;
@@ -414,11 +415,6 @@ pub fn prerequisite_guidance() -> Vec<String> {
     prereq_guidance_from(tun_exists, has_cap)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunningProcess {
-    pub name: String,
-    pub path: String,
-}
 
 const SYSTEM_HELPER_PREFIXES: [&str; 7] = [
     "/usr/lib/",
@@ -488,10 +484,23 @@ pub fn running_processes() -> Vec<RunningProcess> {
     collect_processes_from(Path::new("/proc"))
 }
 
+pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {
+    false
+}
+
+pub fn prepare_throne_start(_layout: &Layout) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn lan_ipv4() -> Result<String, String> {
+    Err("LAN IPv4 detection is not used on Linux".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::Layout;
+    use crate::platform::RunningProcess;
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::TempDir;
@@ -747,6 +756,15 @@ mod tests {
         assert!(stop_throne_for_layout(&layout)
             .unwrap_err()
             .contains("not running"));
+    }
+
+    #[test]
+    fn platform_lifecycle_stubs_are_inert() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        assert!(!tunnel_present_for_layout(&layout));
+        assert!(prepare_throne_start(&layout).is_ok());
+        assert!(lan_ipv4().is_err());
     }
 
 }

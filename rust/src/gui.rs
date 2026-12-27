@@ -2,7 +2,7 @@
 
 use crate::assets::Layout;
 use crate::deps;
-use crate::linux;
+use crate::platform;
 use crate::manifest::{self, Manifest};
 use crate::ops;
 use crate::throne_db::{self, AppMatchKind, RoutedApp, TierSelection};
@@ -128,7 +128,7 @@ pub fn run_action(
     manifest: &Manifest,
     emit: &mut dyn FnMut(UiEvent),
 ) -> Result<ActionOutcome, String> {
-    run_action_with_running(action, layout, manifest, linux::throne_running_for_layout(layout), emit)
+    run_action_with_running(action, layout, manifest, platform::throne_running_for_layout(layout), emit)
 }
 
 fn run_action_with_running(
@@ -168,7 +168,7 @@ struct LlgApp {
     routed_apps: Vec<RoutedApp>,
     tier_selection: TierSelection,
     add_dialog_open: bool,
-    process_list: Vec<linux::RunningProcess>,
+    process_list: Vec<platform::RunningProcess>,
     process_search: String,
     selected_process: Option<usize>,
     browsed_path: Option<PathBuf>,
@@ -184,9 +184,9 @@ struct LlgApp {
 
 impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
-        let legacy = linux::legacy_throne_db_path();
+        let legacy = platform::legacy_throne_db_path();
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
-        let running = linux::throne_running_for_layout(&layout) || linux::any_throne_running();
+        let running = platform::throne_running_for_layout(&layout) || platform::any_throne_running();
         Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
     }
 
@@ -198,7 +198,7 @@ impl LlgApp {
         throne_running: bool,
     ) -> Self {
         if !throne_running {
-            let _ = linux::migrate_legacy_db(&layout, legacy_db);
+            let _ = platform::migrate_legacy_db(&layout, legacy_db);
         }
         let suggested_config = if layout.wireguard_conf().is_file() {
             None
@@ -252,9 +252,9 @@ impl LlgApp {
             self.suggested_config = None;
         }
         self.db_configured =
-            throne_db::is_configured(&linux::portable_throne_db_path(&self.layout));
-        self.throne_running = linux::throne_running_for_layout(&self.layout);
-        self.prereq_notes = linux::prerequisite_guidance();
+            throne_db::is_configured(&platform::portable_throne_db_path(&self.layout));
+        self.throne_running = platform::throne_running_for_layout(&self.layout);
+        self.prereq_notes = platform::prerequisite_guidance();
         self.routed_apps = ops::list_routed_apps(&self.layout).unwrap_or_default();
         self.tier_selection = ops::get_tier_selection(&self.layout)
             .ok()
@@ -272,7 +272,7 @@ impl LlgApp {
             return;
         }
         self.last_throne_check = Some(now);
-        let running = linux::throne_running_for_layout(&self.layout);
+        let running = platform::throne_running_for_layout(&self.layout);
         if running != self.throne_running {
             self.throne_running = running;
             if !running {
@@ -311,7 +311,7 @@ impl LlgApp {
                     manifest: None,
                 });
             };
-            let running = linux::throne_running_for_layout(&layout);
+            let running = platform::throne_running_for_layout(&layout);
             match run_action_inner(action, &layout, &manifest, running, &mut emit) {
                 Ok((outcome, new_manifest)) => {
                     let _ = tx.send(WorkerMessage {
@@ -446,9 +446,9 @@ fn tier_fec_label(index: u8) -> &'static str {
 }
 
 fn filter_processes<'a>(
-    processes: &'a [linux::RunningProcess],
+    processes: &'a [platform::RunningProcess],
     query: &str,
-) -> Vec<&'a linux::RunningProcess> {
+) -> Vec<&'a platform::RunningProcess> {
     let query = query.trim().to_ascii_lowercase();
     processes
         .iter()
@@ -461,7 +461,7 @@ fn filter_processes<'a>(
 }
 
 fn build_add_candidate(
-    processes: &[linux::RunningProcess],
+    processes: &[platform::RunningProcess],
     selected_process: Option<usize>,
     browsed_path: Option<&Path>,
     match_kind: AppMatchKind,
@@ -478,7 +478,7 @@ fn build_add_candidate(
             Some((process.name.clone(), value))
         }
     } else if let Some(path) = browsed_path {
-        let name = linux::app_name_from_path(path)?;
+        let name = platform::app_name_from_path(path)?;
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let value = match match_kind {
             AppMatchKind::ProgramName => name.clone(),
@@ -502,8 +502,8 @@ fn should_poll_throne(last: Option<Instant>, now: Instant) -> bool {
 }
 
 fn remap_process_selection(
-    processes: &[linux::RunningProcess],
-    previous: Option<&linux::RunningProcess>,
+    processes: &[platform::RunningProcess],
+    previous: Option<&platform::RunningProcess>,
 ) -> Option<usize> {
     previous.and_then(|target| processes.iter().position(|process| process == target))
 }
@@ -721,7 +721,7 @@ impl eframe::App for LlgApp {
                         self.selected_process = None;
                         self.browsed_path = None;
                         self.match_kind = AppMatchKind::ProgramName;
-                        self.process_list = linux::running_processes();
+                        self.process_list = platform::running_processes();
                     }
                     if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
                         ui.label(hint);
@@ -837,7 +837,7 @@ impl LlgApp {
         let can_edit = self.can_edit_routing();
         let processes_snapshot = self.process_list.clone();
         let search = self.process_search.clone();
-        let visible: Vec<(usize, linux::RunningProcess)> = {
+        let visible: Vec<(usize, platform::RunningProcess)> = {
             let refs = filter_processes(&processes_snapshot, &search);
             let mut out = Vec::new();
             for item in refs {
@@ -948,7 +948,7 @@ impl LlgApp {
             let previous = self
                 .selected_process
                 .and_then(|index| self.process_list.get(index).cloned());
-            self.process_list = linux::running_processes();
+            self.process_list = platform::running_processes();
             self.selected_process = remap_process_selection(&self.process_list, previous.as_ref());
         }
         if browse_clicked {
@@ -1027,7 +1027,7 @@ mod tests {
     }
 
     fn copy_template_db(layout: &Layout) {
-        let db = crate::linux::portable_throne_db_path(layout);
+        let db = crate::platform::portable_throne_db_path(layout);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         let template =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
@@ -1057,7 +1057,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(outcome, ActionOutcome::ConfigImported);
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         assert!(crate::throne_db::is_configured(&db));
     }
 
@@ -1099,7 +1099,7 @@ mod tests {
             Some(sidecar.clone()),
             false,
         );
-        assert!(crate::linux::portable_throne_db_path(&layout).is_file());
+        assert!(crate::platform::portable_throne_db_path(&layout).is_file());
         assert_eq!(app.suggested_config.as_deref(), Some(sidecar.as_path()));
     }
 
@@ -1119,11 +1119,11 @@ mod tests {
             assert_eq!(tier_fec_label(index as u8), *label);
         }
         let processes = vec![
-            linux::RunningProcess {
+            platform::RunningProcess {
                 name: "Firefox".to_string(),
                 path: "/usr/bin/firefox".to_string(),
             },
-            linux::RunningProcess {
+            platform::RunningProcess {
                 name: "cs2".to_string(),
                 path: "/home/u/.steam/cs2".to_string(),
             },
@@ -1183,7 +1183,7 @@ mod tests {
             ops::get_tier_selection(&layout).unwrap(),
             Some(crate::throne_db::TierSelection { client: 3, server: 5 })
         );
-        let db = crate::linux::portable_throne_db_path(&layout);
+        let db = crate::platform::portable_throne_db_path(&layout);
         let conn = rusqlite::Connection::open(&db).unwrap();
         let remember_enable: String = conn
             .query_row("SELECT value FROM settings WHERE key = 'remember_enable'", [], |r| r.get(0))
@@ -1289,21 +1289,21 @@ mod tests {
 
     #[test]
     fn remap_process_selection_matches_identity() {
-        let proc_a = linux::RunningProcess {
+        let proc_a = platform::RunningProcess {
             name: "a".to_string(),
             path: "/usr/bin/a".to_string(),
         };
-        let proc_b = linux::RunningProcess {
+        let proc_b = platform::RunningProcess {
             name: "b".to_string(),
             path: "/usr/bin/b".to_string(),
         };
-        let proc_c = linux::RunningProcess {
+        let proc_c = platform::RunningProcess {
             name: "c".to_string(),
             path: "/usr/bin/c".to_string(),
         };
         let new_list = vec![proc_c.clone(), proc_b.clone(), proc_a];
         assert_eq!(remap_process_selection(&new_list, Some(&proc_b)), Some(1));
-        let gone = linux::RunningProcess {
+        let gone = platform::RunningProcess {
             name: "gone".to_string(),
             path: "/usr/bin/gone".to_string(),
         };
