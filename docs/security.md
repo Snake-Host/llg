@@ -17,8 +17,10 @@ The template database in this repository (`client/config/throne-template.db`) is
 On Linux, LLG stores secrets under `$LLG_HOME` (default `~/.local/share/llg`) with restrictive mode `0600`:
 - `client/config/wireguard.conf`
 - `client/config/endpoint.json`
-- `throne/config/throne.db` and its `throne.db.backup-*` backups
+- `throne/config/throne.db` and its `throne.db.backup-*` backups (under `$THRONE_DATA_DIR` instead, if you set that override)
 - any migrated copy of an old Throne database
+
+On Linux, importing a config also keeps a copy of `wireguard.conf` next to the LLG executable (best-effort, mode `0600`) when the chosen source file is elsewhere. Delete that copy too if you remove LLG or share the folder — it contains your private key.
 
 LLG does not log private keys. The GUI displays only the config address, endpoint, and VPS address — never the private key or preshared key.
 
@@ -32,12 +34,14 @@ The manifest itself is embedded in the binary (baseline) and can be refreshed fr
 
 1. Generate a new client config on your server (for example in wg-easy) with a new key pair, or replace the peer/key in your existing config.
 2. Close Throne completely.
-3. In the LLG window click **Import wireguard.conf...** and select the new file (or on Windows replace `wireguard.conf` next to the executable and run `setup` then `run`).
-4. On Linux, LLG backs up the database and updates only the WireGuard fields in place; your routing rules and other settings remain. On Windows, setup backs up and replaces the Throne database from the template as before.
+3. Close Throne completely.
+   - **Linux:** in the LLG window click **Import wireguard.conf...** and select the new file.
+   - **Windows:** replace `wireguard.conf` next to the executable, then run `llg-windows-x86_64.exe setup` and `llg-windows-x86_64.exe run`.
+4. **Linux:** LLG backs up the database and updates only the WireGuard fields in place; your routing rules and other settings remain. **Windows:** setup backs up and replaces the Throne database from the template as before.
 5. Revoke/delete the old peer on the server once the new one works.
 
 On the server, treat `wg-easy/etc_wireguard/` as secrets; keep backups outside the repository and restrict access to the VPS.
 
 ## If you share logs or screenshots
 
-Before sharing a screenshot of the LLG window or logs, check that it does not include your WireGuard config file contents or the database backups. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys.
+Before sharing a screenshot of the Linux LLG window or logs, check that it does not include your WireGuard config file contents or the database backups. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys. Also remember the `wireguard.conf` copy next to the Linux executable described above.

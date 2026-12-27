@@ -21,8 +21,9 @@ By default LLG uses `~/.local/share/llg` (or `$XDG_DATA_HOME/llg` if set). Set `
 - `deps/<component>/<version>/` — downloaded portable dependencies (Throne, `speederv2`, `sing-box`) plus `installed.json`
 - `client/config/wireguard.conf` — your saved WireGuard config (mode `0600`)
 - `client/config/endpoint.json` — VPS address used by Extra Core (mode `0600`)
-- `throne/config/throne.db` — portable Throne database (mode `0600`)
+- `throne/config/throne.db` — portable Throne database (mode `0600`); lives under `$THRONE_DATA_DIR` instead if you set that override
 - `throne/config/throne.db.backup-<timestamp>` — automatic backup made before each config apply/reset
+- `wireguard.conf` next to the `llg-linux-x86_64` executable — on import LLG also keeps a copy here (best-effort, mode `0600`) when the selected source file is elsewhere
 
 `THRONE_DATA_DIR`, when set, overrides the Throne data directory (including the legacy lookup). `XDG_CONFIG_HOME` is only consulted to find an old `~/.config/Throne` database for migration.
 
@@ -59,4 +60,4 @@ Only the GUI and `llg setup` download dependencies. `run` and `extra-core` never
 
 ## Stopping and uninstalling
 
-Stop the connection with **Stop** in Throne. To remove LLG, delete the LLG folder (`~/.local/share/llg` or your `$LLG_HOME`) and the `llg-linux-x86_64` binary.
+Stop the connection with **Stop** in Throne. To remove LLG, delete the LLG folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any `wireguard.conf` copy kept next to the binary (it contains your private key). If you set `THRONE_DATA_DIR`, also remove the Throne data directory there, including its `throne.db.backup-*` files.
