@@ -142,6 +142,10 @@ until a later port.
 - `endpoint.json`, `wireguard.conf`, template DB, and `dummy-socks.json`
   remain in the existing config directory under `$LLG_HOME` so paths and
   secrets remain stable.
+- `THRONE_DATA_DIR`, when set, remains the explicit Throne data directory
+  override (and legacy-migration source); `XDG_CONFIG_HOME` is consulted only
+  to locate a legacy `Throne` config directory for migration. Neither changes
+  the new portable default once LLG is running portably.
 
 ### Dependency manager
 
@@ -165,7 +169,17 @@ until a later port.
   reads/writes. Remove embedded Linux payloads/`include_bytes!` for
   Throne/`speederv2`/`sing-box`; remove the large Linux binaries from the
   source tree and update `VERSIONS.txt`, `rust/build.sh`, and release workflow
-  to publish/verify `speederv2` and the manifest as needed.
+  as needed.
+- `speederv2` release asset: release CI builds the Linux `speederv2` from the
+  in-repo `server/LossLessGaming/udpspeeder/udpspeeder-*.tar.gz` source,
+  publishes it as `llg-speederv2-linux-x86_64` on the LLG release, and the
+  manifest pins that asset's SHA-256. The first release containing this change
+  introduces the asset; development builds use the embedded manifest pin
+  updated at release time.
+- Legacy Linux script bundle (`client/linux/setup-linux.sh`,
+  `client/linux/throne-udpspeeder`, and `client/linux/bin/`) is retired and
+  removed along with the Linux binaries, since it depends on the removed
+  in-tree paths. Windows embedded payloads/scripts remain untouched.
 - System prerequisites (e.g. WireGuard kernel tools if required, TUN
   permission) are detected and shown as plain guidance; no package-manager
   code.
@@ -184,9 +198,11 @@ until a later port.
     explained in user terms.
   - Status: dependencies installed, config present/valid, Throne DB
     configured, Throne running or not.
-  - "Start Throne" launches portable Throne (prompting for elevation only if
-    required by the environment) after ensuring dependencies and config
-    exist.
+  - "Start Throne" launches portable Throne after ensuring dependencies and
+    config exist. LLG never elevates itself or Throne: it launches Throne as
+    the current user, matching current behaviour, and if the environment lacks
+    TUN/WireGuard privileges it shows plain guidance on granting them rather
+    than invoking `sudo`/`pkexec`.
   - "Reset to defaults" with confirmation: backs up the database, restores
     the template, preserves the saved `wireguard.conf`, and reapplies it so
     LLG remains usable.
@@ -197,9 +213,17 @@ until a later port.
   error pointing to Reset rather than partially mutating.
 - Existing CLI subcommands (`setup`, `run`, `status`, `extra-core`, tier args)
   remain available and are refactored to share the same dependency-resolution,
-  portable data, and in-place apply logic. Extra Core invocation stays
-  headless and must never open a window. `llg --help` documents the GUI as the
-  default and keeps the subcommands.
+  portable data, and in-place apply logic. Only the GUI and explicit `setup`
+  may download/install missing dependencies (`setup` prints progress to the
+  terminal); `run` and `extra-core` fail fast with a clear message to run
+  `llg setup` or open the GUI, never blocking a launch on network access;
+  `status` is read-only.
+- If `llg` is invoked with no arguments and no graphical session
+  (`DISPLAY`/`WAYLAND_DISPLAY` absent or window creation fails), it prints a
+  clear message pointing to `llg setup`/`llg run` and exits non-zero instead
+  of silently falling back to auto-setup/run. Extra Core invocation stays
+  headless and must never open a window. `llg --help` documents the GUI as
+  the default and keeps the subcommands.
 
 ### Tests and verification
 
@@ -231,8 +255,8 @@ until a later port.
 - Exact upstream release URLs/asset formats and archive layouts for pinned
   Throne and sing-box versions, and the correct Throne portable-data flag
   behaviour; pick exact pinned versions if 1.4.6 assets are unavailable.
-- Manifest file location/schema details and whether LLG release asset naming
-  needs to change for `speederv2`/manifest.
+- Manifest file location/schema details and how release CI generates/updates
+  the `speederv2` asset hash in the manifest.
 - Exact Rust crates (HTTP client, archive extraction, hash) and egui version;
   keep dependency set small and license-compatible.
 - Window layout/copy/visual details, progress wording, and log file location
@@ -240,3 +264,18 @@ until a later port.
 - Exact `docs/` file names/order and how the Windows/Linux docs are split;
   story page wording based on the user's account.
 - Test structure and whether GUI logic is separated into testable modules.
+
+## Calls made during design review
+
+- Start Throne never elevates LLG or Throne; missing TUN privileges produce
+  guidance, consistent with the non-goal of system changes.
+- Release CI builds `speederv2` from the in-repo UDPspeeder source tarball and
+  publishes it as a LLG release asset; the manifest pins its hash.
+- `THRONE_DATA_DIR` remains an explicit data-dir override and legacy source;
+  `XDG_CONFIG_HOME` only locates a legacy Throne dir for migration.
+- Headless no-arg invocation errors with CLI guidance instead of opening a
+  window or silently auto-running.
+- Only GUI and `llg setup` auto-download; `run`/`extra-core` fail fast;
+  `status` is read-only.
+- Legacy Linux scripts and `client/linux/bin` are removed; Windows payloads
+  and scripts stay as they are.
