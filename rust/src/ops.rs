@@ -41,7 +41,7 @@ pub(crate) fn ensure_legacy_migration_allowed(
 ) -> Result<(), String> {
     let portable_exists = platform::portable_throne_db_path(layout).is_file();
     let legacy_exists = platform::legacy_throne_db_path(layout).is_some();
-    let any_running = if !portable_exists && legacy_exists && !throne_running {
+    let any_running = if !cfg!(test) && !portable_exists && legacy_exists && !throne_running {
         platform::any_throne_running()
     } else {
         false

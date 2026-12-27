@@ -780,14 +780,25 @@ mod tests {
         let fake = tmp.path().join("Throne");
         fs::copy("/bin/bash", &fake).unwrap();
         let data_dir = portable_data_dir(&layout);
-        let mut child = Command::new(&fake)
-            .arg("-c")
-            .arg("read line")
-            .arg(&data_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let mut child = (0..20)
+            .find_map(|attempt| {
+                match Command::new(&fake)
+                    .arg("-c")
+                    .arg("read line")
+                    .arg(&data_dir)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => Some(child),
+                    Err(err) if err.raw_os_error() == Some(26) && attempt < 19 => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        None
+                    }
+                    Err(err) => panic!("spawn fake Throne: {err}"),
+                }
+            })
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(250));
         stop_throne_for_layout(&layout).unwrap();
