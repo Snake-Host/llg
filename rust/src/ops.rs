@@ -272,6 +272,36 @@ pub(crate) fn remove_routed_app_with_running(
     throne_db::remove_routed_app(&db, rule_order)
 }
 
+pub fn get_tier_selection(layout: &Layout) -> Result<Option<throne_db::TierSelection>, String> {
+    let db = linux::portable_throne_db_path(layout);
+    if !db.is_file() {
+        return Ok(None);
+    }
+    throne_db::get_tier_selection(&db)
+}
+
+#[allow(dead_code)]
+pub fn set_tier_selection(
+    layout: &Layout,
+    selection: throne_db::TierSelection,
+) -> Result<(), String> {
+    set_tier_selection_with_running(
+        layout,
+        selection,
+        linux::throne_running_for_layout(layout),
+    )
+}
+
+pub(crate) fn set_tier_selection_with_running(
+    layout: &Layout,
+    selection: throne_db::TierSelection,
+    throne_running: bool,
+) -> Result<(), String> {
+    ensure_throne_closed(throne_running)?;
+    let db = linux::portable_throne_db_path(layout);
+    throne_db::set_tier_selection(&db, selection)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +535,42 @@ mod tests {
         let dota_order = apps.iter().find(|app| app.value == "dota2").unwrap().rule_order;
         remove_routed_app_with_running(&layout, dota_order, false).unwrap();
         assert_eq!(list_routed_apps(&layout).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn tier_ops_missing_db_returns_none() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        assert_eq!(get_tier_selection(&layout).unwrap(), None);
+    }
+
+    #[test]
+    fn tier_ops_require_throne_closed() {
+        let tmp = TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let db = crate::linux::portable_throne_db_path(&layout);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        fs::copy(template_path(), &db).unwrap();
+        let before = fs::read(&db).unwrap();
+        let err = set_tier_selection_with_running(
+            &layout,
+            crate::throne_db::TierSelection { client: 2, server: 4 },
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Throne is running. Close it completely, then try again.");
+        assert_eq!(fs::read(&db).unwrap(), before);
+
+        set_tier_selection_with_running(
+            &layout,
+            crate::throne_db::TierSelection { client: 2, server: 4 },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            get_tier_selection(&layout).unwrap(),
+            Some(crate::throne_db::TierSelection { client: 2, server: 4 })
+        );
     }
 
 }
