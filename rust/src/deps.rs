@@ -64,8 +64,17 @@ fn write_state(layout: &Layout, state: &InstalledState) -> Result<(), String> {
         .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
     assets::set_file_mode(&tmp, false, false)
         .map_err(|err| format!("failed to set mode on {}: {}", tmp.display(), err))?;
-    fs::rename(&tmp, state_path(layout))
-        .map_err(|err| format!("failed to save installed state: {err}"))
+    let dest = state_path(layout);
+    if dest.exists() {
+        #[cfg(target_os = "windows")]
+        fs::remove_file(&dest)
+            .map_err(|err| format!("failed to replace {}: {err}", dest.display()))?;
+    }
+    if let Err(err) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed to save installed state: {err}"));
+    }
+    Ok(())
 }
 
 pub fn installed_version(layout: &Layout, name: &str) -> Option<String> {
@@ -1082,6 +1091,10 @@ mod tests {
             "error was: {err}"
         );
         assert_eq!(installed_version(&layout, "wireguard"), None);
+        assert!(!component_dir(&layout, "wireguard", "1.1.1").exists());
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Installing { .. })));
     }
 
 }

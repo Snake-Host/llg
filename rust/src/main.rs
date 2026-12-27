@@ -634,6 +634,7 @@ pub(crate) mod win {
     }
 
     pub(crate) fn run_powershell(script: &str) -> Result<String, String> {
+        let wrapped = crate::platform::wrap_powershell_script(script);
         let mut cmd = Command::new("powershell.exe");
         cmd.args([
             "-NoProfile",
@@ -641,7 +642,7 @@ pub(crate) mod win {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            script,
+            &wrapped,
         ]);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -650,8 +651,8 @@ pub(crate) mod win {
         let output = cmd
             .output()
             .map_err(|err| format!("failed to run powershell.exe: {err}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = crate::platform::decode_powershell_stdout(&output.stdout);
+        let stderr = crate::platform::decode_powershell_stdout(&output.stderr);
         if !output.status.success() {
             return Err(if !stderr.is_empty() { stderr } else { stdout });
         }
@@ -662,7 +663,7 @@ pub(crate) mod win {
         let script = "Get-Process -Name 'Throne','ThroneCore' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name";
         match run_powershell(script) {
             Ok(output) => !output.trim().is_empty(),
-            Err(_) => false,
+            Err(_) => true,
         }
     }
 
@@ -694,10 +695,7 @@ Write-Output $found
 "#;
         let output = run_powershell(script)?;
         let ip = output.lines().last().unwrap_or("").trim().to_string();
-        if ip.is_empty() {
-            return Err("Could not detect this PC's LAN IPv4 address.".to_string());
-        }
-        Ok(ip)
+        crate::platform::validate_lan_ipv4(&ip)
     }
 
     #[allow(dead_code)]
@@ -718,7 +716,7 @@ $wgExe = 'C:\Program Files\WireGuard\wireguard.exe'
 $routeMetric = 5000
 try {
     if (-not (Test-Path -LiteralPath $confPath)) { throw "Kernel WireGuard config not found: $confPath. Run setup first." }
-    if (-not (Test-Path -LiteralPath $wgExe)) { throw "WireGuard for Windows is not installed ($wgExe missing). Install it from https://www.wireguard.com/install/ and run again." }
+    if (-not (Test-Path -LiteralPath $wgExe)) { throw "WireGuard for Windows is not installed ($wgExe missing). Run Set up LLG / Check for updates in the LLG app (or llg setup) to install it." }
     $wmi = Get-CimInstance Win32_Service -Filter ("Name='" + $serviceName.Replace("'", "''") + "'") -ErrorAction SilentlyContinue
     if ($wmi) {
         $registered = ([string]$wmi.PathName).Replace('"', '').Replace('/', '\')
@@ -785,6 +783,7 @@ try {
     exit 1
 }
 "#;
+        let wrapped = crate::platform::wrap_powershell_script(script);
         let mut cmd = Command::new("powershell.exe");
         cmd.args([
             "-NoProfile",
@@ -792,7 +791,7 @@ try {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            script,
+            &wrapped,
         ]);
         cmd.env("LLG_CONF_PATH", conf_path)
             .stdin(Stdio::null())
@@ -802,8 +801,8 @@ try {
         let output = cmd
             .output()
             .map_err(|err| format!("failed to run powershell.exe: {err}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = crate::platform::decode_powershell_stdout(&output.stdout);
+        let stderr = crate::platform::decode_powershell_stdout(&output.stderr);
         if !output.status.success() {
             return Err(if stderr.is_empty() { stdout } else { stderr });
         }

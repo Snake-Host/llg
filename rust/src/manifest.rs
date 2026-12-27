@@ -313,11 +313,43 @@ mod tests {
         }
         assert_eq!(manifest.components["wireguard"].archive, ArchiveKind::Msi);
         assert!(manifest.components["wireguard"].paths.is_empty());
-        assert_eq!(manifest.components["throne"].sha256.len(), 64);
-        assert!(manifest.components["throne"]
-            .paths
-            .iter()
-            .all(|path| path.ends_with(".exe")));
+        assert_eq!(manifest.components["wireguard"].version, "1.1.1");
+        assert_eq!(
+            manifest.components["wireguard"].urls,
+            vec!["https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi"]
+        );
+        assert_eq!(
+            manifest.components["wireguard"].sha256,
+            "7bfed60ad61b785c914b38b61555a975488e1d3ec472dbfb2fcdf498fca75242"
+        );
+        assert_eq!(manifest.components["throne"].version, "1.4.7");
+        assert_eq!(
+            manifest.components["throne"].paths,
+            vec!["Throne.exe", "ThroneCore.exe"]
+        );
+        assert_eq!(
+            manifest.components["throne"].sha256,
+            "0d5934d6dcf7a380bcb7c27fdddc57203ef2617244396d6ff0ff2a790207d9d6"
+        );
+        assert_eq!(manifest.components["speederv2"].version, "20261202.0");
+        assert_eq!(manifest.components["speederv2"].paths, vec!["speederv2.exe"]);
+        assert_eq!(
+            manifest.components["speederv2"].sha256,
+            "172b9cdf9bdd12184b0341a2df114a5ed14664f3488766ff41ab506b7cb30442"
+        );
+        assert_eq!(manifest.components["sing-box"].version, "1.14.11");
+        assert_eq!(manifest.components["sing-box"].paths, vec!["sing-box.exe"]);
+        assert_eq!(
+            manifest.components["sing-box"].sha256,
+            "8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405"
+        );
+        for (name, component) in &manifest.components {
+            assert!(!component.sha256.is_empty(), "missing hash for {name}");
+            assert!(component
+                .urls
+                .iter()
+                .all(|url| url.starts_with("https://")));
+        }
     }
 
 }

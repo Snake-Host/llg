@@ -181,6 +181,15 @@ impl WgConfig {
 
     /// Build the WireGuard for Windows kernel tunnel config (`llg-wg.conf`).
     pub fn render_kernel_config(&self, peer_address: &str) -> Result<String, String> {
+        let peer_address = peer_address.trim();
+        let peer: std::net::Ipv4Addr = peer_address.parse().map_err(|_| {
+            format!("local WireGuard peer address is not a valid IPv4 address: '{peer_address}'")
+        })?;
+        if peer.is_loopback() || peer.is_unspecified() {
+            return Err(format!(
+                "local WireGuard peer address must be a LAN IPv4 address, not {peer_address}"
+            ));
+        }
         let ipv4_addrs: Vec<&str> = self
             .address
             .iter()
@@ -291,4 +300,16 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Address"), "error was: {err}");
     }
+
+    #[test]
+    fn render_kernel_config_rejects_invalid_peer_addresses() {
+        let wg = parse_text(
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = vpn.example.com:51820\n",
+        )
+        .unwrap();
+        assert!(wg.render_kernel_config("not-an-ip").is_err());
+        assert!(wg.render_kernel_config("127.0.0.1").is_err());
+        assert!(wg.render_kernel_config("0.0.0.0").is_err());
+    }
+
 }

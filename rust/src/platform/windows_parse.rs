@@ -12,6 +12,18 @@ pub struct WinProcessInfo {
     pub command_line: Option<String>,
 }
 
+pub const POWERSHELL_UTF8_PRELUDE: &str =
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $OutputEncoding = [Console]::OutputEncoding; ";
+
+pub fn wrap_powershell_script(script: &str) -> String {
+    format!("{POWERSHELL_UTF8_PRELUDE}{script}")
+}
+
+pub fn decode_powershell_stdout(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).trim().to_string()
+}
+
 fn field<'a>(object: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'a serde_json::Value> {
     object
         .iter()
@@ -90,6 +102,78 @@ pub fn normalize_win_path(path: &str) -> String {
     }
 }
 
+pub fn split_windows_command_line(command_line: &str) -> Vec<String> {
+    let chars: Vec<char> = command_line.chars().collect();
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut in_quotes = false;
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' {
+            let mut count = 0;
+            while index < chars.len() && chars[index] == '\\' {
+                count += 1;
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '"' {
+                current.extend(std::iter::repeat('\\').take(count / 2));
+                if count % 2 == 1 {
+                    current.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+                index += 1;
+            } else {
+                current.extend(std::iter::repeat('\\').take(count));
+            }
+            has_token = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            has_token = true;
+            index += 1;
+            continue;
+        }
+        if ch.is_whitespace() && !in_quotes {
+            if has_token {
+                args.push(std::mem::take(&mut current));
+                has_token = false;
+            }
+            index += 1;
+            continue;
+        }
+        current.push(ch);
+        has_token = true;
+        index += 1;
+    }
+    if has_token {
+        args.push(current);
+    }
+    args
+}
+
+pub fn extract_appdata_arg(command_line: &str) -> Option<String> {
+    let args = split_windows_command_line(command_line);
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let lowered = arg.to_ascii_lowercase();
+        if lowered == "-appdata" || lowered == "--appdata" {
+            return args.get(index + 1).cloned();
+        }
+        for flag in ["-appdata=", "--appdata="] {
+            if lowered.starts_with(flag) {
+                return Some(arg[flag.len()..].to_string());
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
 pub fn select_throne_processes(
     processes: &[WinProcessInfo],
     data_dir: &Path,
@@ -103,8 +187,10 @@ pub fn select_throne_processes(
         let Some(command_line) = &process.command_line else {
             continue;
         };
-        let normalized = normalize_win_path(command_line);
-        if normalized.contains(&target) {
+        let Some(appdata) = extract_appdata_arg(command_line) else {
+            continue;
+        };
+        if normalize_win_path(&appdata) == target {
             gui_pids.push(process.pid);
         }
     }
@@ -181,6 +267,29 @@ pub fn app_name_from_path(path: &Path) -> Option<String> {
     } else {
         Some(name.to_string())
     }
+}
+
+pub fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
+    let trimmed = candidate.trim();
+    let addr: std::net::Ipv4Addr = trimmed
+        .parse()
+        .map_err(|_| format!("detected an invalid LAN IPv4 address: '{trimmed}'."))?;
+    if addr.is_loopback() || addr.is_unspecified() {
+        return Err(format!(
+            "could not detect this PC's LAN IPv4 address (got {trimmed})."
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]
@@ -355,4 +464,100 @@ mod tests {
         );
         assert_eq!(app_name_from_path(Path::new("C:\\")), None);
     }
+    #[test]
+    fn select_throne_rejects_sibling_dirs_and_non_appdata_mentions() {
+        let data_dir = Path::new(r"C:\Users\u\AppData\Local\LLG\throne");
+        let processes = vec![
+            WinProcessInfo {
+                pid: 1,
+                parent_pid: 1,
+                name: "Throne.exe".to_string(),
+                path: None,
+                command_line: Some(
+                    r#""C:\LLG\Throne.exe" -appdata "C:\Users\u\AppData\Local\LLG\throne2""#
+                        .to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 2,
+                parent_pid: 1,
+                name: "Throne.exe".to_string(),
+                path: None,
+                command_line: Some(
+                    r#""C:\LLG\Throne.exe" -appdata "C:\Users\u\AppData\Local\LLG\throne-old""#
+                        .to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 3,
+                parent_pid: 1,
+                name: "Throne.exe".to_string(),
+                path: None,
+                command_line: Some(
+                    r#""C:\LLG\Throne.exe" --import "C:\Users\u\AppData\Local\LLG\throne""#
+                        .to_string(),
+                ),
+            },
+            WinProcessInfo {
+                pid: 4,
+                parent_pid: 1,
+                name: "Throne.exe".to_string(),
+                path: None,
+                command_line: Some(
+                    r#""C:\LLG\Throne.exe" -appdata "c:/users/U/appdata/local/llg/throne""#
+                        .to_string(),
+                ),
+            },
+        ];
+        assert_eq!(select_throne_processes(&processes, data_dir), (vec![4], vec![]));
+    }
+
+    #[test]
+    fn parse_cim_processes_mixed_case_and_non_ascii() {
+        let json = r#"[{"processid":7,"parentprocessid":1,"name":"Throne.exe","commandLine":"Throne.exe -appdata \"C:\\Users\\Élodie\\AppData\\Local\\LLG\\throne\""}]"#;
+        let parsed = parse_cim_processes(json).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].command_line.as_deref().unwrap().contains("Élodie"));
+        let bytes = b"\xEF\xBB\xBF{\"ProcessId\":1,\"Name\":\"a.exe\"}";
+        let decoded = decode_powershell_stdout(bytes);
+        assert!(decoded.starts_with('{'));
+    }
+
+    #[test]
+    fn command_line_parsing_handles_quotes_and_appdata_forms() {
+        assert_eq!(
+            split_windows_command_line(r#""C:\Program Files\Throne.exe" -appdata "C:\Users\A B\LLG\throne""#),
+            vec![
+                r"C:\Program Files\Throne.exe",
+                "-appdata",
+                r"C:\Users\A B\LLG\throne",
+            ]
+        );
+        assert_eq!(
+            extract_appdata_arg(r#"Throne.exe -appdata=C:\LLG\throne"#).as_deref(),
+            Some(r"C:\LLG\throne")
+        );
+        assert_eq!(
+            extract_appdata_arg(r#"Throne.exe --appdata "C:\A B\throne""#).as_deref(),
+            Some(r"C:\A B\throne")
+        );
+        assert_eq!(extract_appdata_arg("Throne.exe --import x"), None);
+    }
+
+    #[test]
+    fn verbatim_and_lan_ipv4_helpers() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Program Files\app.exe"),
+            r"C:\Program Files\app.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\app.exe"),
+            r"\\server\share\app.exe"
+        );
+        assert_eq!(validate_lan_ipv4(" 192.168.10.25 ").unwrap(), "192.168.10.25");
+        assert!(validate_lan_ipv4("127.0.0.1").is_err());
+        assert!(validate_lan_ipv4("not-an-ip").is_err());
+        assert!(validate_lan_ipv4("192.168.1.999").is_err());
+    }
+
 }

@@ -128,6 +128,17 @@ pub fn reset_to_template(
             err
         ));
     }
+    if db_path.exists() {
+        #[cfg(target_os = "windows")]
+        if let Err(err) = fs::remove_file(db_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "failed to replace template database {}: {}",
+                db_path.display(),
+                err
+            ));
+        }
+    }
     if let Err(err) = fs::rename(&tmp, db_path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
@@ -211,12 +222,24 @@ fn write_endpoint_json(
         .and_then(|name| name.to_str())
         .unwrap_or("endpoint.json");
     let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
-    fs::write(&tmp, text)
-        .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
-    assets::set_file_mode(&tmp, false, true)
-        .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
-    fs::rename(&tmp, endpoint_path)
-        .map_err(|err| format!("failed to install {}: {}", endpoint_path.display(), err))
+    let _ = fs::remove_file(&tmp);
+    let result = (|| -> Result<(), String> {
+        fs::write(&tmp, text)
+            .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
+        assets::set_file_mode(&tmp, false, true)
+            .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
+        if endpoint_path.exists() {
+            #[cfg(target_os = "windows")]
+            fs::remove_file(endpoint_path)
+                .map_err(|err| format!("failed to replace {}: {}", endpoint_path.display(), err))?;
+        }
+        fs::rename(&tmp, endpoint_path)
+            .map_err(|err| format!("failed to install {}: {}", endpoint_path.display(), err))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[allow(dead_code)]
@@ -314,69 +337,36 @@ fn canonical_extra_core_args(name: &str) -> Option<String> {
     None
 }
 
-pub fn apply_wireguard_windows_with_peer(
-    db_path: &Path,
-    endpoint_path: &Path,
-    exe_path: &Path,
-    wg: &WgConfig,
-    vps_addr: &str,
-    peer_ipv4: &str,
-    kernel_conf_path: &Path,
-) -> Result<(), String> {
-    let conn = open_valid_db(db_path)?;
-    let kernel_text = wg.render_kernel_config(peer_ipv4)?;
-    let existing_tier = read_tier_selection(&conn)?;
-    let (selected_group, selected_profile) = match existing_tier {
-        Some(selection) => match lookup_tier_ids(&conn, selection)? {
-            Some((group_id, profile_id)) => (group_id.to_string(), profile_id.to_string()),
-            None => ("2".to_string(), "15".to_string()),
-        },
-        None => ("2".to_string(), "15".to_string()),
-    };
-    let mut conn = conn;
-    backup_db(db_path)?;
-    let exe_text = exe_path.to_string_lossy().replace('\\', "/");
-    let paths_json = serde_json::to_string(&vec![&exe_text])
-        .map_err(|err| format!("failed to serialize extra_core_paths: {err}"))?;
-    let direct_json = serde_json::to_string(&json!({
-        "type": "direct",
-        "tag": "llg-wg",
-        "bind_interface": "llg-wg",
-    }))
-    .map_err(|err| format!("failed to serialize direct outbound: {err}"))?;
-    let remote_dns = wg.choose_doh_resolver();
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|err| format!("failed to begin database transaction: {err}"))?;
-    tx.execute(
-        "UPDATE profiles SET type = 'direct', name = 'llg-wg (kernel backend)', outbound_json = ?1, updated_at = strftime('%s','now') WHERE id = 64",
-        params![direct_json],
-    )
-    .map_err(|err| format!("failed to update WireGuard profile: {err}. Use Reset to defaults if this database is old or damaged."))?;
-    tx.execute(
-        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', ?1) WHERE type = 'extracore'",
-        params![exe_text],
-    )
-    .map_err(|err| format!("failed to update Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
+fn normalize_windows_extra_core_args(conn: &Connection) -> Result<(), String> {
     let extra_profiles: Vec<(i64, String)> = {
-        let mut stmt = tx
+        let mut stmt = conn
             .prepare("SELECT id, name FROM profiles WHERE type = 'extracore'")
-            .map_err(|err| format!("failed to read Extra Core profiles: {err}"))?;
+            .map_err(|err| format!("failed to read Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
         let rows = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|err| format!("failed to read Extra Core profiles: {err}"))?;
-        rows.filter_map(|row| row.ok()).collect()
+            .map_err(|err| format!("failed to read Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
+        let mut profiles = Vec::new();
+        for row in rows {
+            profiles.push(row.map_err(|err| {
+                format!("failed to read Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged.")
+            })?);
+        }
+        profiles
     };
     for (id, name) in extra_profiles {
         if let Some(args) = canonical_extra_core_args(&name) {
-            tx.execute(
+            conn.execute(
                 "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_args', ?1) WHERE id = ?2",
                 params![args, id],
             )
-            .map_err(|err| format!("failed to normalize Extra Core args for {name}: {err}"))?;
+            .map_err(|err| format!("failed to normalize Extra Core args for {name}: {err}. Use Reset to defaults if this database is old or damaged."))?;
         }
     }
-    tx.execute(
+    Ok(())
+}
+
+fn normalize_windows_process_rules(conn: &Connection) -> Result<(), String> {
+    conn.execute(
         "UPDATE route_rules
          SET process_name_json = (
              SELECT json_group_array(
@@ -392,7 +382,55 @@ pub fn apply_wireguard_windows_with_peer(
            )",
         [],
     )
-    .map_err(|err| format!("failed to normalize process rules: {err}"))?;
+    .map_err(|err| format!("failed to normalize process rules: {err}. Use Reset to defaults if this database is old or damaged."))?;
+    Ok(())
+}
+
+pub fn apply_wireguard_windows_with_peer(
+    db_path: &Path,
+    endpoint_path: &Path,
+    exe_path: &Path,
+    wg: &WgConfig,
+    vps_addr: &str,
+    peer_ipv4: &str,
+    kernel_conf_path: &Path,
+) -> Result<(), String> {
+    let mut conn = open_valid_db(db_path)?;
+    let kernel_text = wg.render_kernel_config(peer_ipv4)?;
+    backup_db(db_path)?;
+    let exe_text = exe_path.to_string_lossy().replace('\\', "/");
+    let paths_json = serde_json::to_string(&vec![&exe_text])
+        .map_err(|err| format!("failed to serialize extra_core_paths: {err}"))?;
+    let direct_json = serde_json::to_string(&json!({
+        "type": "direct",
+        "tag": "llg-wg",
+        "bind_interface": "llg-wg",
+    }))
+    .map_err(|err| format!("failed to serialize direct outbound: {err}"))?;
+    let remote_dns = wg.choose_doh_resolver();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| format!("failed to begin database transaction: {err}"))?;
+    normalize_windows_extra_core_args(&tx)?;
+    normalize_windows_process_rules(&tx)?;
+    let existing_tier = read_tier_selection(&tx)?;
+    let (selected_group, selected_profile) = match existing_tier {
+        Some(selection) => match lookup_tier_ids(&tx, selection)? {
+            Some((group_id, profile_id)) => (group_id.to_string(), profile_id.to_string()),
+            None => ("2".to_string(), "15".to_string()),
+        },
+        None => ("2".to_string(), "15".to_string()),
+    };
+    tx.execute(
+        "UPDATE profiles SET type = 'direct', name = 'llg-wg (kernel backend)', outbound_json = ?1, updated_at = strftime('%s','now') WHERE id = 64",
+        params![direct_json],
+    )
+    .map_err(|err| format!("failed to update WireGuard profile: {err}. Use Reset to defaults if this database is old or damaged."))?;
+    tx.execute(
+        "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_path', ?1) WHERE type = 'extracore'",
+        params![exe_text],
+    )
+    .map_err(|err| format!("failed to update Extra Core profiles: {err}. Use Reset to defaults if this database is old or damaged."))?;
     for (key, value) in [
         ("current_group", selected_group),
         ("remember_id", selected_profile),
@@ -408,9 +446,9 @@ pub fn apply_wireguard_windows_with_peer(
         )
         .map_err(|err| format!("failed to update setting {key}: {err}. Use Reset to defaults if this database is old or damaged."))?;
     }
+    assets::write_if_changed(kernel_conf_path, kernel_text.as_bytes(), true)?;
     tx.commit()
         .map_err(|err| format!("failed to save Throne database changes: {err}"))?;
-    assets::write_if_changed(kernel_conf_path, kernel_text.as_bytes(), false)?;
     write_endpoint_json(endpoint_path, vps_addr, wg)
 }
 
@@ -491,7 +529,31 @@ pub(crate) fn check_configured_windows_db(db_path: &Path) -> Result<bool, String
     let Ok(paths) = serde_json::from_str::<serde_json::Value>(&paths_text) else {
         return Ok(false);
     };
-    Ok(paths.as_array().map(|a| !a.is_empty()).unwrap_or(false))
+    let Some(items) = paths.as_array() else {
+        return Ok(false);
+    };
+    let all_valid = !items.is_empty()
+        && items.iter().all(|item| {
+            item.as_str()
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        });
+    if !all_valid {
+        return Ok(false);
+    }
+    let points_at_llg = items.iter().any(|item| {
+        item.as_str()
+            .map(|value| {
+                value
+                    .replace('\\', "/")
+                    .rsplit('/')
+                    .next()
+                    .map(|name| name.eq_ignore_ascii_case("llg.exe"))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    });
+    Ok(points_at_llg)
 }
 
 fn with_db_copy<T>(
@@ -1974,6 +2036,148 @@ mod tests {
         assert_eq!(firefox, "[\"firefox.exe\"]");
         let ptype: String = conn.query_row("SELECT type FROM profiles WHERE id = 64", [], |r| r.get(0)).unwrap();
         assert_eq!(ptype, "direct");
+    }
+
+
+    #[test]
+    fn windows_apply_preserves_tier_for_legacy_wrapper_args() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let (group_id, profile_id): (i64, i64) = {
+            let conn = Connection::open(&db).unwrap();
+            let group_id: i64 = conn
+                .query_row("SELECT id FROM groups WHERE name = 'Server T5'", [], |r| r.get(0))
+                .unwrap();
+            let profile_id: i64 = conn
+                .query_row(
+                    "SELECT id FROM profiles WHERE gid = ?1 AND type = 'extracore' AND name = 'C3-S5'",
+                    [group_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            conn.execute(
+                "UPDATE profiles SET outbound_json = json_set(outbound_json, '$.extra_core_args', '-NoProfile -ExecutionPolicy Bypass -File \"C:/old/throne-udpspeeder.ps1\" C3 T5') WHERE id = ?1",
+                [profile_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'current_group'",
+                [group_id.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'remember_id'",
+                [profile_id.to_string()],
+            )
+            .unwrap();
+            (group_id, profile_id)
+        };
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        let exe = Path::new(r"C:\Users\u\AppData\Local\LLG\llg.exe");
+        apply_wireguard_windows_with_peer(
+            &db,
+            &endpoint,
+            exe,
+            &fixture_wg("priv", "psk", 51820),
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap();
+        assert_eq!(setting(&db, "current_group"), group_id.to_string());
+        assert_eq!(setting(&db, "remember_id"), profile_id.to_string());
+        assert_eq!(
+            get_tier_selection(&db).unwrap(),
+            Some(TierSelection { client: 3, server: 5 })
+        );
+        let conn = Connection::open(&db).unwrap();
+        let args: String = conn
+            .query_row(
+                "SELECT json_extract(outbound_json, '$.extra_core_args') FROM profiles WHERE id = ?1",
+                [profile_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(args, "C3 T5");
+    }
+
+    #[test]
+    fn windows_apply_rejects_foreign_or_corrupt_db_without_mutation() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM profiles WHERE id = 64", []).unwrap();
+        }
+        let before = fs::read(&db).unwrap();
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        let err = apply_wireguard_windows_with_peer(
+            &db,
+            &endpoint,
+            Path::new(r"C:\LLG\llg.exe"),
+            &fixture_wg("p", "", 1),
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap_err();
+        assert!(err.contains("Reset to defaults"), "error was: {err}");
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert!(backup_files(db.parent().unwrap()).is_empty());
+        assert!(!endpoint.exists());
+        assert!(!kernel.exists());
+
+        let corrupt = tmp.path().join("corrupt.db");
+        fs::write(&corrupt, b"not a database").unwrap();
+        let before_corrupt = fs::read(&corrupt).unwrap();
+        let err = apply_wireguard_windows_with_peer(
+            &corrupt,
+            &endpoint,
+            Path::new(r"C:\LLG\llg.exe"),
+            &fixture_wg("p", "", 1),
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap_err();
+        assert!(err.contains("Reset to defaults"), "error was: {err}");
+        assert_eq!(fs::read(&corrupt).unwrap(), before_corrupt);
+    }
+
+    #[test]
+    fn check_configured_windows_rejects_legacy_or_malformed_paths() {
+        let tmp = TempDir::new().unwrap();
+        let db = copy_template(&tmp);
+        let endpoint = tmp.path().join("config/endpoint.json");
+        let kernel = tmp.path().join("llg-wg.conf");
+        apply_wireguard_windows_with_peer(
+            &db,
+            &endpoint,
+            Path::new(r"C:\LLG\llg.exe"),
+            &fixture_wg("p", "", 1),
+            "203.0.113.9",
+            "192.168.1.50",
+            &kernel,
+        )
+        .unwrap();
+        assert!(check_configured_windows_db(&db).unwrap());
+        for bad in [
+            r#"["C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"]"#,
+            r#"[123]"#,
+            r#"[""]"#,
+            "[]",
+        ] {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'extra_core_paths'",
+                [bad],
+            )
+            .unwrap();
+            drop(conn);
+            assert!(!check_configured_windows_db(&db).unwrap(), "accepted {bad}");
+        }
     }
 
 }

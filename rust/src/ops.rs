@@ -58,6 +58,11 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         drop(file);
         assets::set_file_mode(&tmp, false, true)
             .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
+        if path.exists() {
+            #[cfg(target_os = "windows")]
+            fs::remove_file(path)
+                .map_err(|err| format!("failed to replace {}: {}", path.display(), err))?;
+        }
         fs::rename(&tmp, path)
             .map_err(|err| format!("failed to save {}: {}", path.display(), err))?;
         Ok(())
@@ -66,6 +71,26 @@ fn write_secret_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
     }
     write_result
+}
+
+pub(crate) fn migrate_legacy_db_and_repair(
+    layout: &Layout,
+    throne_running: bool,
+) -> Result<bool, String> {
+    if throne_running {
+        return Ok(false);
+    }
+    let legacy = platform::legacy_throne_db_path(layout);
+    let migrated = platform::migrate_legacy_db(layout, legacy.as_deref())?;
+    if migrated {
+        let saved = layout.wireguard_conf();
+        if saved.is_file() {
+            let wg = wgconfig::parse_wg_config(&saved)?;
+            let vps_addr = wg.resolve_vps_addr();
+            throne_db::apply_config(layout, &wg, &vps_addr)?;
+        }
+    }
+    Ok(migrated)
 }
 
 pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOutcome, String> {
@@ -86,7 +111,7 @@ pub(crate) fn import_wireguard_config_with_running(
 
     let db = platform::portable_throne_db_path(layout);
     if !db.is_file() {
-        let legacy = platform::legacy_throne_db_path();
+        let legacy = platform::legacy_throne_db_path(&layout);
         platform::migrate_legacy_db(layout, legacy.as_deref())?;
     }
     if !db.is_file() {
@@ -138,6 +163,9 @@ pub fn start_throne(layout: &Layout, manifest: &Manifest) -> Result<(), String> 
         }
     }
     let db = platform::portable_throne_db_path(layout);
+    if !db.is_file() {
+        migrate_legacy_db_and_repair(layout, false)?;
+    }
     if !throne_db::is_configured(&db) {
         return Err(
             "Throne is not configured yet. Import a WireGuard config first (run `llg setup` or use the LLG app)."

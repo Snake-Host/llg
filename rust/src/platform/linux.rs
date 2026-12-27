@@ -1,7 +1,7 @@
 //! Linux-specific portable Throne paths, migration, and launch helpers.
 
 use super::RunningProcess;
-use crate::assets::{self, Layout};
+use crate::assets::Layout;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,7 +53,7 @@ pub fn legacy_data_dir_from(
     None
 }
 
-pub fn legacy_throne_db_path() -> Option<PathBuf> {
+pub fn legacy_throne_db_path(_layout: &Layout) -> Option<PathBuf> {
     let throne_data_env = env::var("THRONE_DATA_DIR").ok();
     let xdg_config_home = env::var("XDG_CONFIG_HOME").ok();
     let home = env::var("HOME").ok();
@@ -74,12 +74,6 @@ pub fn portable_throne_db_path(layout: &Layout) -> PathBuf {
     portable_data_dir(layout).join("config").join("throne.db")
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
-}
-
 pub fn migrate_legacy_db(layout: &Layout, legacy_db: Option<&Path>) -> Result<bool, String> {
     let portable = portable_throne_db_path(layout);
     if portable.is_file() {
@@ -91,60 +85,7 @@ pub fn migrate_legacy_db(layout: &Layout, legacy_db: Option<&Path>) -> Result<bo
     if !legacy.is_file() {
         return Ok(false);
     }
-    let some_parent = portable
-        .parent()
-        .ok_or_else(|| format!("invalid Throne database path: {}", portable.display()))?;
-    fs::create_dir_all(some_parent)
-        .map_err(|err| format!("failed to create {}: {}", some_parent.display(), err))?;
-
-    let pid = std::process::id();
-    let tmp_main = some_parent.join(format!(".throne.db.migrate-{pid}"));
-    let mut tmp_files = vec![tmp_main.clone()];
-    let mut moved_sidecars: Vec<PathBuf> = Vec::new();
-
-    let cleanup = |tmp_files: &[PathBuf], moved_sidecars: &[PathBuf]| {
-        for path in tmp_files.iter().chain(moved_sidecars.iter()) {
-            let _ = fs::remove_file(path);
-        }
-    };
-
-    let copy_secret = |src: &Path, dst: &Path| -> Result<(), String> {
-        fs::copy(src, dst)
-            .map_err(|err| format!("failed to copy {} to {}: {}", src.display(), dst.display(), err))?;
-        assets::set_file_mode(dst, false, true)
-            .map_err(|err| format!("failed to set permissions on {}: {}", dst.display(), err))
-    };
-
-    if let Err(err) = copy_secret(legacy, &tmp_main) {
-        cleanup(&tmp_files, &moved_sidecars);
-        return Err(format!("failed to migrate Throne database: {err}"));
-    }
-    for suffix in ["-wal", "-shm"] {
-        let src = with_suffix(legacy, suffix);
-        if !src.is_file() {
-            continue;
-        }
-        let tmp_side = with_suffix(&portable, &format!("{suffix}.tmp-{pid}"));
-        tmp_files.push(tmp_side.clone());
-        if let Err(err) = copy_secret(&src, &tmp_side) {
-            cleanup(&tmp_files, &moved_sidecars);
-            return Err(format!("failed to migrate Throne database sidecar: {err}"));
-        }
-        let dst = with_suffix(&portable, suffix);
-        if let Err(err) = fs::rename(&tmp_side, &dst) {
-            cleanup(&tmp_files, &moved_sidecars);
-            return Err(format!("failed to install migrated sidecar {}: {}", dst.display(), err));
-        }
-        moved_sidecars.push(dst);
-    }
-    if let Err(err) = fs::rename(&tmp_main, &portable) {
-        cleanup(&tmp_files, &moved_sidecars);
-        return Err(format!(
-            "failed to install migrated Throne database {}: {}",
-            portable.display(),
-            err
-        ));
-    }
+    super::migrate_sqlite_files(legacy, &portable)?;
     Ok(true)
 }
 
@@ -480,8 +421,8 @@ pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
     processes
 }
 
-pub fn running_processes() -> Vec<RunningProcess> {
-    collect_processes_from(Path::new("/proc"))
+pub fn running_processes() -> Result<Vec<RunningProcess>, String> {
+    Ok(collect_processes_from(Path::new("/proc")))
 }
 
 pub fn tunnel_present_for_layout(_layout: &Layout) -> bool {
@@ -756,6 +697,41 @@ mod tests {
         assert!(stop_throne_for_layout(&layout)
             .unwrap_err()
             .contains("not running"));
+    }
+
+    #[test]
+    fn migrate_copies_sidecars_and_propagates_install_errors() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let legacy = tmp.path().join("legacy/config/throne.db");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"legacy-main").unwrap();
+        fs::write(PathBuf::from(format!("{}-wal", legacy.display())), b"legacy-wal").unwrap();
+        fs::write(PathBuf::from(format!("{}-shm", legacy.display())), b"legacy-shm").unwrap();
+        assert!(migrate_legacy_db(&layout, Some(&legacy)).unwrap());
+        let portable = portable_throne_db_path(&layout);
+        assert_eq!(fs::read(&portable).unwrap(), b"legacy-main");
+        assert_eq!(
+            fs::read(PathBuf::from(format!("{}-wal", portable.display()))).unwrap(),
+            b"legacy-wal"
+        );
+        assert_eq!(
+            fs::read(PathBuf::from(format!("{}-shm", portable.display()))).unwrap(),
+            b"legacy-shm"
+        );
+
+        let tmp2 = TempDir::new().unwrap();
+        let layout2 = layout_for(&tmp2);
+        let legacy2 = tmp2.path().join("legacy/config/throne.db");
+        fs::create_dir_all(legacy2.parent().unwrap()).unwrap();
+        fs::write(&legacy2, b"legacy-main").unwrap();
+        fs::write(PathBuf::from(format!("{}-wal", legacy2.display())), b"legacy-wal").unwrap();
+        let portable2 = portable_throne_db_path(&layout2);
+        fs::create_dir_all(portable2.parent().unwrap()).unwrap();
+        fs::create_dir(PathBuf::from(format!("{}-wal", portable2.display()))).unwrap();
+        let err = migrate_legacy_db(&layout2, Some(&legacy2)).unwrap_err();
+        assert!(err.contains("sidecar") || err.contains("replace"), "error was: {err}");
+        assert!(!portable2.exists());
     }
 
     #[test]

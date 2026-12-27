@@ -1,4 +1,4 @@
-//! Linux egui thin panel.
+//! Cross-platform egui thin panel.
 
 use crate::assets::Layout;
 use crate::deps;
@@ -191,7 +191,7 @@ struct LlgApp {
 
 impl LlgApp {
     fn new(layout: Layout, manifest: Manifest) -> Self {
-        let legacy = platform::legacy_throne_db_path();
+        let legacy = platform::legacy_throne_db_path(&layout);
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
         let running = platform::throne_running_for_layout(&layout) || platform::any_throne_running();
         Self::new_with_sources(layout, manifest, legacy.as_deref(), sidecar, running)
@@ -204,8 +204,42 @@ impl LlgApp {
         sidecar: Option<PathBuf>,
         throne_running: bool,
     ) -> Self {
+        let mut migration_error = None;
         if !throne_running {
-            let _ = platform::migrate_legacy_db(&layout, legacy_db);
+            if let Some(legacy_db) = legacy_db {
+                if !platform::portable_throne_db_path(&layout).is_file() {
+                    match platform::migrate_legacy_db(&layout, Some(legacy_db)) {
+                        Ok(true) => {
+                            let saved = layout.wireguard_conf();
+                            if saved.is_file() {
+                                match crate::wgconfig::parse_wg_config(&saved) {
+                                    Ok(wg) => {
+                                        let vps_addr = wg.resolve_vps_addr();
+                                        if let Err(err) =
+                                            throne_db::apply_config(&layout, &wg, &vps_addr)
+                                        {
+                                            migration_error = Some(format!(
+                                                "Migrated the old Throne database, but could not repair it from the saved WireGuard config: {err}"
+                                            ));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        migration_error = Some(format!(
+                                            "Migrated the old Throne database, but the saved WireGuard config is invalid: {err}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            migration_error = Some(format!(
+                                "Could not migrate the old Throne database: {err}"
+                            ));
+                        }
+                    }
+                }
+            }
         }
         let suggested_config = if layout.wireguard_conf().is_file() {
             None
@@ -233,7 +267,7 @@ impl LlgApp {
             match_kind: AppMatchKind::ProgramName,
             busy: false,
             message: None,
-            error: None,
+            error: migration_error,
             progress: None,
             pending_reset_confirmation: false,
             last_throne_check: None,
@@ -288,6 +322,16 @@ impl LlgApp {
             self.tunnel_present = tunnel;
             if !running && !tunnel {
                 self.refresh();
+            }
+        }
+    }
+
+    fn refresh_process_list(&mut self) {
+        match platform::running_processes() {
+            Ok(processes) => self.process_list = processes,
+            Err(err) => {
+                self.process_list.clear();
+                self.error = Some(format!("Could not list running processes: {err}"));
             }
         }
     }
@@ -491,6 +535,10 @@ fn build_add_candidate(
     } else if let Some(path) = browsed_path {
         let name = platform::app_name_from_path(path)?;
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        #[cfg(target_os = "windows")]
+        let canonical = PathBuf::from(platform::strip_windows_verbatim_prefix(
+            &canonical.to_string_lossy(),
+        ));
         let value = match match_kind {
             AppMatchKind::ProgramName => name.clone(),
             AppMatchKind::ExactPath => canonical.to_string_lossy().to_string(),
@@ -744,7 +792,7 @@ impl eframe::App for LlgApp {
                         self.selected_process = None;
                         self.browsed_path = None;
                         self.match_kind = AppMatchKind::ProgramName;
-                        self.process_list = platform::running_processes();
+                        self.refresh_process_list();
                     }
                     if let Some(hint) = db_state_hint(self.db_configured, self.config.is_some()) {
                         ui.label(hint);
@@ -977,7 +1025,7 @@ impl LlgApp {
             let previous = self
                 .selected_process
                 .and_then(|index| self.process_list.get(index).cloned());
-            self.process_list = platform::running_processes();
+            self.refresh_process_list();
             self.selected_process = remap_process_selection(&self.process_list, previous.as_ref());
         }
         if browse_clicked {
@@ -1374,6 +1422,45 @@ mod tests {
         assert!(start_throne_enabled(false, true, false));
         assert!(!start_throne_enabled(false, true, true));
         assert!(!start_throne_enabled(false, false, false));
+    }
+
+
+    #[test]
+    fn new_app_migrates_and_repairs_legacy_db_with_saved_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = gui_test_layout(&tmp);
+        fs::create_dir_all(layout.wireguard_conf().parent().unwrap()).unwrap();
+        fs::write(
+            layout.wireguard_conf(),
+            "[Interface]\nPrivateKey = priv\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.1:51820\n",
+        )
+        .unwrap();
+        let legacy_db = tmp.path().join("legacy/config/throne.db");
+        fs::create_dir_all(legacy_db.parent().unwrap()).unwrap();
+        let template =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/config/throne-template.db");
+        fs::copy(template, &legacy_db).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&legacy_db).unwrap();
+            conn.execute(
+                "INSERT INTO route_rules (route_profile_id, rule_order, name, process_name_json, outbound_id) VALUES (5, 99, 'LegacyCustom', '[\"javaw.exe\"]', 64)",
+                [],
+            )
+            .unwrap();
+        }
+        let manifest = crate::manifest::Manifest::embedded().unwrap();
+        let app = LlgApp::new_with_sources(
+            layout.clone(),
+            manifest,
+            Some(&legacy_db),
+            None,
+            false,
+        );
+        assert!(app.error.is_none(), "error was: {:?}", app.error);
+        assert!(app.db_configured);
+        let apps = ops::list_routed_apps(&layout).unwrap();
+        assert!(apps.iter().any(|app| app.name == "LegacyCustom"));
+        assert!(layout.wireguard_conf().is_file());
     }
 
 }

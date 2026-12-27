@@ -6,7 +6,7 @@
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const DUMMY_SOCKS: &[u8] = include_bytes!("../../client/config/dummy-socks.json");
@@ -207,10 +207,36 @@ pub fn write_if_changed(path: &Path, data: &[u8], secret: bool) -> Result<bool, 
         .ok_or_else(|| format!("invalid path: {}", path.display()))?;
     fs::create_dir_all(parent)
         .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
-    fs::write(path, data)
-        .map_err(|err| format!("failed to write {}: {}", path.display(), err))?;
-    set_mode(path, false, secret)
-        .map_err(|err| format!("failed to set permissions on {}: {}", path.display(), err))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(".{}.tmp-{}", file_name, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&tmp)
+            .map_err(|err| format!("failed to create {}: {}", tmp.display(), err))?;
+        file.write_all(data)
+            .map_err(|err| format!("failed to write {}: {}", tmp.display(), err))?;
+        file.sync_all()
+            .map_err(|err| format!("failed to sync {}: {}", tmp.display(), err))?;
+        drop(file);
+        set_mode(&tmp, false, secret)
+            .map_err(|err| format!("failed to set permissions on {}: {}", tmp.display(), err))?;
+        if path.exists() {
+            #[cfg(target_os = "windows")]
+            fs::remove_file(path).map_err(|err| {
+                format!("failed to replace {}: {}", path.display(), err)
+            })?;
+        }
+        fs::rename(&tmp, path)
+            .map_err(|err| format!("failed to install {}: {}", path.display(), err))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result?;
     Ok(true)
 }
 
@@ -261,4 +287,33 @@ pub fn ensure_extracted(layout: &Layout) -> Result<(), String> {
 
     install_self(layout)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn write_if_changed_is_atomic_and_secret() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("nested/llg-wg.conf");
+        assert!(write_if_changed(&path, b"first\n", true).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"first\n");
+        assert!(!write_if_changed(&path, b"first\n", true).unwrap());
+        assert!(write_if_changed(&path, b"second\n", true).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"second\n");
+        let leftovers: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
 }
