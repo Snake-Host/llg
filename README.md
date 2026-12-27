@@ -13,7 +13,8 @@ It ships a Rust client for Linux and Windows, plus a self-hostable VPS server st
 - Routes only selected apps (CS2, Firefox by default) through your WireGuard tunnel; everything else stays Direct.
 - Uses **kernel WireGuard** on Windows and Linux for fast, native crypto.
 - Adds optional **Forward Error Correction (FEC)** with UDPspeeder (`speederv2`) to recover from packet loss without waiting for retransmission.
-- Lets you tune upload (`C0..C7`) and download (`S0..S7`) protection independently.
+- Lets you tune upload (`C0..C7`) and download (`S0..S7`) protection independently — on Linux, pick both tiers from the GUI and **Start Throne** auto-starts the chosen profile.
+- On Linux, add or remove routed apps from the GUI (running-process picker or browse for executable) without editing Throne.
 - Runs from one downloadable binary — on Linux, the GUI downloads and verifies portable Throne, UDPspeeder, and sing-box into LLG's own folder; no manual Throne install and no terminal needed.
 - No Python or PowerShell launcher required.
 
@@ -24,8 +25,8 @@ You need your own WireGuard client config named **`wireguard.conf`**. It is not 
 ### Linux (GUI)
 
 1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
-2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**, then **Start Throne**.
-3. In Throne: tick **Tun mode**, pick a **Server T0..T7** tab and a `Cx-Sy` row, then click **Start**.
+2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**.
+3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start Throne** — Throne opens on that `Cx-Sy` profile and auto-starts it (Tun mode is already enabled).
 
 Step-by-step with screenshots: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
 
@@ -44,9 +45,9 @@ Details: [Windows client guide](docs/windows-client.md).
 Each profile is named `Cx-Sy`:
 
 - **`Cx` = upload tier** (`C0` off through `C7` maximum FEC).
-- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected with the `Server Ty` tab).
+- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected with the `Server Ty` tab or the Linux GUI's **Server (download)** dropdown, where `T1` = `S1`).
 
-Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
+On Linux choose both tiers in the GUI's **Routing tier** dropdowns; **Start Throne** auto-starts the selected profile. Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
 
 Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 

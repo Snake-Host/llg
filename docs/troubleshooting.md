@@ -25,7 +25,10 @@ Run `llg` from a terminal in your desktop session and read the error. Make sure 
 LLG launches Throne as your normal user and never runs `sudo` for you. TUN mode needs permission to manage TUN/WireGuard interfaces on your system (for example a system-level WireGuard/TUN requirement or capability). Check Throne's error message; grant the needed permission according to your distro, or install the missing kernel WireGuard tools package. See [Linux client](linux-client.md).
 
 **"Throne is running. Close it completely, then try again."**
-Importing or resetting requires Throne to be closed. Quit Throne (including its tray/background process), then click the action again.
+Importing, resetting, changing tiers, or adding/removing applications requires Throne to be closed. Quit Throne completely (including any tray/background process), then try again.
+
+**Start Throne opens but does not connect (auto-start fails)**
+LLG launches Throne on the selected tier and asks Throne to auto-start it. If it does not connect: make sure the selected Client/Server tier is valid, your `wireguard.conf` is a working config, and your user has TUN/WireGuard permissions (see the permission note above). In Throne, check that **Tun mode** is enabled and read the log at the bottom; click **Start** manually there if needed to see the error. Close Throne, choose the tier again to refresh settings, and retry.
 
 **Import fails with "WireGuard config is missing required field(s): ..."**
 The config must include `[Interface]` `PrivateKey`, `Address`, and `[Peer]` `PublicKey` and `Endpoint`. Export a fresh standard WireGuard client config and try again. Your previous config and database were not changed.

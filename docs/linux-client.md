@@ -12,7 +12,8 @@ LLG on Linux is a small graphical app that manages everything for you: it downlo
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config.
-4. Click **Start Throne**. In Throne, tick **Tun mode**, choose a **Server T0..T7** tab and a `Cx-Sy` row, then click **Start**.
+4. Optionally choose your **Client (upload)** and **Server (download)** tiers in **Routing tier** and manage routed apps in **Applications** (see below).
+5. Click **Start Throne**. Throne opens on the selected `Cx-Sy` profile and auto-starts it (Tun mode is already enabled). Click **Stop** in Throne or close it to stop LLG.
 
 ## Where files live
 
@@ -27,13 +28,36 @@ By default LLG uses `~/.local/share/llg` (or `$XDG_DATA_HOME/llg` if set). Set `
 
 `THRONE_DATA_DIR`, when set, overrides the Throne data directory (including the legacy lookup). `XDG_CONFIG_HOME` is only consulted to find an old `~/.config/Throne` database for migration.
 
+## Routing tier
+
+Under **Routing tier**, two dropdowns pick the profile:
+
+- **Client (upload)** — `C0..C7` (FEC upload tier)
+- **Server (download)** — `T0..T7` (`T1` means download tier `S1`; Throne shows this as the **Server T1** tab)
+
+The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier immediately updates Throne's `current_group`, `remember_id`, and `remember_enable` settings; **Start Throne** then opens Throne on that profile and auto-starts it. Changing the tier needs Throne closed and creates a timestamped database backup first.
+
+`apply_wireguard` also enables `remember_enable`, so after importing a config the default (`C0-S1`) or previously saved tier auto-starts when you click **Start Throne**.
+
+## Applications
+
+The **Applications** section lists the apps routed by LLG's `LLG` routing profile (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
+
+**Add application...** opens a dialog where you can:
+
+1. Pick from the searchable list of currently running processes (use **Refresh** to rescan), or click **Browse for executable...** to choose a file.
+2. Choose **Match by**: **Program name** (the default — matches the program wherever it is installed) or **Exact path** (matches only that executable file).
+3. Check the preview and click **Add**.
+
+Apps are stored as process rules in Throne's `LLG` routing profile (outbound `llg-wg`); changing the list needs Throne closed and creates a timestamped database backup first. Non-app rules (domains, IPs, etc.) and rules in other profiles are left untouched. When Throne is running the controls are disabled with a "Close Throne to change tiers and applications." hint.
+
 ## Updating without wiping your settings
 
 - **Importing a new `wireguard.conf`** updates only the WireGuard profile fields in Throne (address, MTU, private key, peer public/preshared key, keepalive), the Extracore binary paths, the remote DNS setting, and `endpoint.json`. Your custom routing rules, extra profiles, and other Throne settings are preserved. A timestamped backup of the database is created first.
 - **Check for updates** fetches the latest pinned runtime manifest and downloads only components whose version changed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails.
 - **Reset to defaults** asks for confirmation, backs up the database, restores the default Throne template, and re-applies your saved `wireguard.conf` so LLG stays usable.
 
-If Throne is running, import/reset refuse and tell you to close Throne first.
+If Throne is running, import/reset/tier/app changes refuse or stay disabled and tell you to close Throne completely first.
 
 ## Existing Throne users
 
@@ -55,7 +79,7 @@ Only the GUI and `llg setup` download dependencies. `run` and `extra-core` never
 ## Permissions and system requirements
 
 - Setup is per-user and needs no root.
-- TUN mode / system WireGuard needs permission to manage network interfaces. LLG does not elevate itself; if Throne reports a privilege error, grant your user the required permission or run Throne with the privileges your distro expects. See [Troubleshooting](troubleshooting.md).
+- TUN mode / system WireGuard needs permission to manage network interfaces. LLG does not elevate itself; if Throne reports a privilege error (including when auto-starting the selected tier), grant your user the required permission or run Throne with the privileges your distro expects. See [Troubleshooting](troubleshooting.md).
 - If a kernel WireGuard tool is missing, install your distro's WireGuard tools package; LLG does not call package managers.
 
 ## Stopping and uninstalling
