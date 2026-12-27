@@ -289,7 +289,6 @@ pub fn try_download(
     Err(format!("all download URLs failed: {last_error}"))
 }
 
-#[allow(dead_code)]
 fn default_fetch(
     component: &Component,
     dest: &Path,
@@ -475,7 +474,6 @@ pub fn ensure_installed_with_fetcher(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub fn ensure_installed(
     layout: &Layout,
     manifest: &Manifest,
@@ -513,7 +511,6 @@ pub fn update_installed_with_fetcher(
     Ok(changed)
 }
 
-#[allow(dead_code)]
 pub fn update_installed(
     layout: &Layout,
     manifest: &Manifest,

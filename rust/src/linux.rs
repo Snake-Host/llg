@@ -51,7 +51,6 @@ pub fn legacy_data_dir_from(
     None
 }
 
-#[allow(dead_code)]
 pub fn legacy_throne_db_path() -> Option<PathBuf> {
     let throne_data_env = env::var("THRONE_DATA_DIR").ok();
     let xdg_config_home = env::var("XDG_CONFIG_HOME").ok();
@@ -147,7 +146,6 @@ pub fn migrate_legacy_db(layout: &Layout, legacy_db: Option<&Path>) -> Result<bo
     Ok(true)
 }
 
-#[allow(dead_code)]
 pub fn throne_running() -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
@@ -182,7 +180,6 @@ pub fn throne_command(layout: &Layout, throne_exe: &Path) -> Command {
     cmd
 }
 
-#[allow(dead_code)]
 pub fn launch_throne(layout: &Layout, throne_exe: &Path) -> Result<(), String> {
     throne_command(layout, throne_exe)
         .spawn()

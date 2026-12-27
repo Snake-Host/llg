@@ -62,7 +62,6 @@ pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOu
     Ok(ApplyOutcome { wg, vps_addr })
 }
 
-#[allow(dead_code)]
 pub fn reset_to_defaults(layout: &Layout) -> Result<Option<PathBuf>, String> {
     ensure_throne_closed(linux::throne_running())?;
     assets::ensure_extracted(layout)?;
@@ -134,7 +133,6 @@ pub fn ensure_deps_installed(
     )
 }
 
-#[allow(dead_code)]
 pub fn update_dependencies(
     layout: &Layout,
     manifest: &Manifest,

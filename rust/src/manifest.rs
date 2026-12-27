@@ -124,7 +124,6 @@ impl Manifest {
         Manifest::parse(include_str!("../../client/runtime-manifest.json"))
     }
 
-    #[allow(dead_code)]
     pub fn fetch(url: &str) -> Result<Manifest, String> {
         if !url.starts_with("https://") {
             return Err(format!("manifest url must use https: {url}"));
