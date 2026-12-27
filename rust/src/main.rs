@@ -5,6 +5,7 @@ mod manifest;
 mod ops;
 mod platform;
 mod settings;
+mod singbox_config;
 mod throne_db;
 mod tiers;
 mod wgconfig;
