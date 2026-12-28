@@ -4,11 +4,7 @@ LossLessGaming.zip.sha256
 
 # Secrets and runtime-generated state (never commit)
 wireguard.conf
-client/config/wireguard.conf
 
-# Rust single-binary build outputs
+# Rust single-binary build outputs and release artifacts
 /rust/target/
-/dist/*
-!/dist/README.md
-!/dist/images/
-!/dist/images/**
+/dist/

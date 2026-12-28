@@ -5,8 +5,8 @@ upstream releases. They are **not** covered by LLG's AGPL/commercial dual
 license. Each component remains under its own license.
 
 Runtime dependencies for both platforms are pinned with SHA-256 hashes in
-[`client/runtime-manifest.json`](client/runtime-manifest.json) (Linux) and
-[`client/runtime-manifest-windows.json`](client/runtime-manifest-windows.json)
+[`rust/manifests/runtime-manifest.json`](rust/manifests/runtime-manifest.json) (Linux) and
+[`rust/manifests/runtime-manifest-windows.json`](rust/manifests/runtime-manifest-windows.json)
 (Windows); no third-party binaries are embedded in the LLG executable.
 
 | Component | Runtime source | Version | License | Source |

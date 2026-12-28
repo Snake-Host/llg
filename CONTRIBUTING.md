@@ -7,7 +7,7 @@ Thanks for your interest in improving LossLessGaming (LLG). Contributions are we
 - For larger changes or new features, open an issue first so we can agree on the approach.
 - Do not commit secrets or private configuration: never include `wireguard.conf`, `llg-wg.conf`, generated `sing-box.json`, diagnostics exports, or server WireGuard keys/state.
 - For security vulnerabilities, please report them privately by email to [mzbekaddour@gmail.com](mailto:mzbekaddour@gmail.com) instead of opening a public issue.
-- Keep changes consistent with the existing structure and style, and update the README, `dist/README.md`, or pages under `docs/` when behavior or setup changes.
+- Keep changes consistent with the existing structure and style, and update the README, `docs/quick-start.md`, or pages under `docs/` when behavior or setup changes.
 
 ## Contributor License Agreement
 

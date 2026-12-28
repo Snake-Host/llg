@@ -134,11 +134,11 @@ impl Manifest {
     pub fn embedded() -> Result<Manifest, String> {
         #[cfg(target_os = "linux")]
         {
-            Manifest::parse(include_str!("../../client/runtime-manifest.json"))
+            Manifest::parse(include_str!("../manifests/runtime-manifest.json"))
         }
         #[cfg(target_os = "windows")]
         {
-            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json"))
+            Manifest::parse(include_str!("../manifests/runtime-manifest-windows.json"))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
@@ -262,7 +262,7 @@ mod tests {
         let manifest = Manifest::embedded().unwrap();
         assert!(!manifest.components.contains_key("throne"));
         let windows =
-            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json")).unwrap();
+            Manifest::parse(include_str!("../manifests/runtime-manifest-windows.json")).unwrap();
         let mut keys: Vec<&str> = windows.components.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, vec!["sing-box", "speederv2", "wireguard"]);
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn windows_manifest_parses_on_all_hosts() {
         let manifest =
-            Manifest::parse(include_str!("../../client/runtime-manifest-windows.json")).unwrap();
+            Manifest::parse(include_str!("../manifests/runtime-manifest-windows.json")).unwrap();
         for name in ["speederv2", "sing-box", "wireguard"] {
             assert!(manifest.components.contains_key(name), "missing {name}");
         }

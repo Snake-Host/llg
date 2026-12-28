@@ -39,8 +39,8 @@ The client tree is Rust-only: legacy profile databases, external scripting helpe
 
 Runtime dependencies are pinned in platform manifests compiled into the matching binary:
 
-- `client/runtime-manifest.json` (Linux): `speederv2` 20261202.0 and `sing-box` 1.14.11 — upstream Linux archives with SHA-256.
-- `client/runtime-manifest-windows.json` (Windows): `speederv2` 20261202.0 and `sing-box` 1.14.11 — upstream Windows archives with SHA-256, plus `wireguard` 1.1.1 official MSI (`archive: "msi"`, empty `paths`; installed via verified `msiexec /i ... /qn /norestart` if `C:\Program Files\WireGuard\wireguard.exe` is missing).
+- `rust/manifests/runtime-manifest.json` (Linux): `speederv2` 20261202.0 and `sing-box` 1.14.11 — upstream Linux archives with SHA-256.
+- `rust/manifests/runtime-manifest-windows.json` (Windows): `speederv2` 20261202.0 and `sing-box` 1.14.11 — upstream Windows archives with SHA-256, plus `wireguard` 1.1.1 official MSI (`archive: "msi"`, empty `paths`; installed via verified `msiexec /i ... /qn /norestart` if `C:\Program Files\WireGuard\wireguard.exe` is missing).
 
 Users install/update these through the GUI; `llg setup` (Windows elevated) does the same from the terminal.
 
@@ -64,26 +64,24 @@ Releases are built and published locally (there is no hosted CI workflow):
    zip -r -q dist/LLG-licenses.zip LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md licenses
    gh release create vX.Y.Z --verify-tag \
      dist/llg-linux-x86_64 dist/llg-windows-x86_64.exe dist/SHA256SUMS \
-     dist/README.md VERSIONS.txt LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md \
+     docs/quick-start.md VERSIONS.txt LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md \
      dist/LLG-licenses.zip --title "LossLessGaming (LLG) vX.Y.Z"
-   gh release upload runtime client/runtime-manifest.json \
-     client/runtime-manifest-windows.json --clobber
+   gh release upload runtime rust/manifests/runtime-manifest.json \
+     rust/manifests/runtime-manifest-windows.json --clobber
    ```
    (The `runtime` release is a prerelease holding both platform manifests; if it does not exist yet, create it with `gh release create runtime ... --prerelease`.)
 
-Both manifests point dependencies at their pinned upstream release archives, so first-run downloads work without extra LLG-hosted binary assets. There is no `client/windows` or legacy payload directory.
+Both manifests point dependencies at their pinned upstream release archives, so first-run downloads work without extra LLG-hosted binary assets. There is no legacy payload directory. Build artifacts are written to the gitignored `dist/` directory.
 
 ## Repository layout
 
 ```text
 llg/
   rust/                      Rust client (Linux + Windows GUI and CLI)
-  client/runtime-manifest.json          Pinned Linux runtime dependency manifest
-  client/runtime-manifest-windows.json  Pinned Windows runtime dependency manifest
-  docs/                      Markdown documentation and origin story
-  dist/                      Quick-start README, images, built release binaries
+    manifests/               Pinned Linux/Windows runtime dependency manifests
+  docs/                      Markdown documentation, quick start, origin story, and images
   licenses/                  Third-party license texts
-  VERSIONS.txt               Release file hash notes
+  VERSIONS.txt               Release metadata
 ```
 
 The VPS server stack lives in the separate [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) repository.

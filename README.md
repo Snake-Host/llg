@@ -6,7 +6,7 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE) [![Commercial license available](https://img.shields.io/badge/license-commercial%20available-green.svg)](LICENSE-COMMERCIAL.md)
 
-![How LLG works](dist/images/how-it-works.png)
+![How LLG works](docs/images/how-it-works.png)
 
 ## What it does
 
@@ -88,13 +88,12 @@ Everything lives in markdown under [`docs/`](docs/):
 
 ```text
 llg/
-  rust/                                    Rust client (Linux + Windows GUI and CLI)
-  client/runtime-manifest.json             Pinned Linux runtime dependency manifest
-  client/runtime-manifest-windows.json     Pinned Windows runtime dependency manifest
-  docs/                                    Markdown documentation (linked above)
-  dist/                                    Release quick-start README and images
-  licenses/                                Third-party license texts
-  VERSIONS.txt                             Release file hash notes
+  rust/                                        Rust client (Linux + Windows GUI and CLI)
+    manifests/runtime-manifest.json            Pinned Linux runtime dependency manifest
+    manifests/runtime-manifest-windows.json    Pinned Windows runtime dependency manifest
+  docs/                                        Markdown documentation and images
+  licenses/                                    Third-party license texts
+  VERSIONS.txt                                 Release metadata
 ```
 
 `client/config/wireguard.conf` and `client/config/llg-settings.json` are created at runtime under LLG's data directory; no generated config or routing-profile database is stored in the repository.
