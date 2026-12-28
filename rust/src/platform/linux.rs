@@ -195,9 +195,7 @@ pub fn app_name_from_path(path: &Path) -> Option<String> {
     }
 }
 
-const SYSTEM_HELPER_PREFIXES: [&str; 7] = [
-    "/usr/lib/",
-    "/usr/lib64/",
+const SYSTEM_HELPER_PREFIXES: [&str; 5] = [
     "/usr/libexec/",
     "/usr/sbin/",
     "/sbin/",
@@ -205,18 +203,41 @@ const SYSTEM_HELPER_PREFIXES: [&str; 7] = [
     "/lib64/",
 ];
 
+fn is_system_helper_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    if SYSTEM_HELPER_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
+    for prefix in ["/usr/lib/", "/usr/lib64/"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            // Debian and other distros keep applications in
+            // /usr/lib/<app>/<app> (for example Firefox ESR/Thunderbird),
+            // while helper binaries live directly in /usr/lib or in
+            // unrelated helper directories.
+            let Some((dir, file)) = rest.rsplit_once('/') else {
+                return true;
+            };
+            let parent = dir.rsplit('/').next().unwrap_or(dir);
+            return parent != file;
+        }
+    }
+    false
+}
+
 pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
     let Ok(entries) = fs::read_dir(proc_root) else {
         return Vec::new();
     };
-    let mut seen = std::collections::HashSet::new();
-    let mut processes = Vec::new();
+    let mut by_path: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
     for entry in entries.flatten() {
         let file_name = entry.file_name();
         let pid_text = file_name.to_string_lossy();
-        if pid_text.is_empty() || !pid_text.chars().all(|ch| ch.is_ascii_digit()) {
+        let Ok(pid) = pid_text.parse::<u32>() else {
             continue;
-        }
+        };
         let pid_dir = entry.path();
         let comm = fs::read_to_string(pid_dir.join("comm")).unwrap_or_default();
         let name = comm.trim().to_string();
@@ -226,18 +247,32 @@ pub fn collect_processes_from(proc_root: &Path) -> Vec<RunningProcess> {
         let Ok(exe) = fs::read_link(pid_dir.join("exe")) else {
             continue;
         };
-        let path = exe.to_string_lossy().to_string();
-        if path.is_empty() {
+        if exe.as_os_str().is_empty() || is_system_helper_path(&exe) {
             continue;
         }
-        if SYSTEM_HELPER_PREFIXES
+        by_path
+            .entry(exe.to_string_lossy().to_string())
+            .or_default()
+            .push((pid, name));
+    }
+    let mut processes = Vec::new();
+    for (path, mut candidates) in by_path {
+        let basename = Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        candidates.sort_by_key(|(pid, _)| *pid);
+        let chosen = candidates
             .iter()
-            .any(|prefix| path.starts_with(prefix))
-        {
-            continue;
-        }
-        if seen.insert((name.clone(), path.clone())) {
-            processes.push(RunningProcess { name, path });
+            .find(|(_, name)| name.eq_ignore_ascii_case(basename))
+            .or_else(|| candidates.first())
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| basename.to_string());
+        if !chosen.trim().is_empty() {
+            processes.push(RunningProcess {
+                name: chosen,
+                path,
+            });
         }
     }
     processes.sort_by(|a, b| {
@@ -1013,6 +1048,31 @@ mod tests {
                 RunningProcess {
                     name: "game".to_string(),
                     path: "/home/u/Game/game.exe".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_processes_keeps_apps_under_usr_lib_and_dedupes_by_exe() {
+        let tmp = TempDir::new().unwrap();
+        make_proc_entry(tmp.path(), "90", Some("Web Content"), Some("/usr/lib/firefox/firefox"));
+        make_proc_entry(tmp.path(), "91", Some("forkserver"), Some("/usr/lib/firefox/firefox"));
+        make_proc_entry(tmp.path(), "92", Some("firefox"), Some("/usr/lib/firefox/firefox"));
+        make_proc_entry(tmp.path(), "93", Some("crashhelper"), Some("/usr/lib/firefox/crashhelper"));
+        make_proc_entry(tmp.path(), "94", Some("firefox-esr"), Some("/usr/lib/firefox-esr/firefox-esr"));
+        make_proc_entry(tmp.path(), "95", Some("helper"), Some("/usr/lib/x/helper"));
+        let result = collect_processes_from(tmp.path());
+        assert_eq!(
+            result,
+            vec![
+                RunningProcess {
+                    name: "firefox".to_string(),
+                    path: "/usr/lib/firefox/firefox".to_string(),
+                },
+                RunningProcess {
+                    name: "firefox-esr".to_string(),
+                    path: "/usr/lib/firefox-esr/firefox-esr".to_string(),
                 },
             ]
         );
