@@ -64,3 +64,5 @@ Each diagnostics zip includes `system-report.json` (LLG version, OS/distro/versi
 - **Changed your WireGuard config?** Stop LLG, then click **Import wireguard.conf...** in the LLG window. On Linux/Windows CLI: `llg setup --wg-config PATH` then `llg run`.
 - **CLI:** `llg setup`, `llg run`, `llg stop`, `llg status`, `llg diagnostics export [PATH]`.
 - More help: <https://github.com/Snake-Host/llg/tree/main/docs>
+
+Third-party product names and trademarks (including WireGuard, sing-box, UDPspeeder, Windows, Linux, Firefox, and Counter-Strike 2/CS2) are the property of their respective owners. LLG is not affiliated with, sponsored by, or endorsed by them.

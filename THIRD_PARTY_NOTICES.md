@@ -21,13 +21,28 @@ License texts included in `licenses/`:
 - `licenses/sing-box-LICENSE.txt`
 - `licenses/UDPspeeder-MIT.md`
 - `licenses/Chromium-BSD.txt`
+- `licenses/egui-LICENSE-MIT.txt`
+- `licenses/egui-LICENSE-APACHE.txt`
 
 LLG also links Rust crates under their own permissive licenses (for example
 `egui`/`eframe` and `ureq`/`sha2`/`tar` under MIT OR Apache-2.0, `rfd`, `zip`,
 `serde`, `chrono`, `libc`, `tracing`, `windows`). Their license texts and
 attribution are available in each crate's distribution and in Cargo metadata
-(`cargo metadata`). LLG's application icon is adapted from the eframe/egui
-default icon (MIT OR Apache-2.0), with the center mark replaced by a crosshair.
+(`cargo metadata`).
+
+LLG's application icon is adapted from the eframe/egui default icon
+(`crates/eframe/data/icon.png`), Copyright (c) 2018-2021 Emil Ernerfeldt
+<emil.ernerfeldt@gmail.com>, licensed under MIT OR Apache-2.0. LLG modified the
+center mark into a crosshair. See `licenses/egui-LICENSE-MIT.txt` and
+`licenses/egui-LICENSE-APACHE.txt`.
+
+## Trademarks
+
+WireGuard, sing-box, UDPspeeder, Windows, Linux, Firefox, Counter-Strike 2
+(CS2), and other product names or marks mentioned in LLG documentation are the
+property of their respective owners. LLG is not affiliated with, sponsored by,
+or endorsed by any of these projects or companies. Third-party names are used
+only for identification and compatibility information.
 
 The GPL-licensed sing-box binary is distributed as an unmodified prebuilt
 executable from the upstream release. Corresponding source for the exact pinned

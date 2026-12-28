@@ -61,9 +61,11 @@ Releases are built and published locally (there is no hosted CI workflow):
    ```
 4. Publish the version release and upload the runtime manifests:
    ```bash
+   zip -r -q dist/LLG-licenses.zip LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md licenses
    gh release create vX.Y.Z --verify-tag \
      dist/llg-linux-x86_64 dist/llg-windows-x86_64.exe dist/SHA256SUMS \
-     dist/README.md VERSIONS.txt --title "LossLessGaming (LLG) vX.Y.Z"
+     dist/README.md VERSIONS.txt LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md \
+     dist/LLG-licenses.zip --title "LossLessGaming (LLG) vX.Y.Z"
    gh release upload runtime client/runtime-manifest.json \
      client/runtime-manifest-windows.json --clobber
    ```

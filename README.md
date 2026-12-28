@@ -112,3 +112,5 @@ Never commit your own `wireguard.conf`, `llg-wg.conf`, generated `sing-box.json`
 Original LLG source code is dual-licensed under the **GNU AGPL-3.0-or-later** or a separate **commercial license**. See [`LICENSE`](LICENSE) and [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
 
 Third-party binaries downloaded at runtime (sing-box, UDPspeeder/speederv2, Chromium Cronet shipped inside the sing-box archive, WireGuard for Windows) remain under their own licenses. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and the [`licenses/`](licenses/) directory.
+
+Third-party product names and trademarks (including WireGuard, sing-box, UDPspeeder, Windows, Linux, Firefox, and Counter-Strike 2/CS2) are the property of their respective owners. LLG is not affiliated with, sponsored by, or endorsed by them.
