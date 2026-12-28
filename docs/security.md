@@ -17,15 +17,15 @@ The repository contains no routing-profile database, dummy config, or real keys.
 On Linux, LLG stores files under `$LLG_HOME` (default `~/.local/share/llg`) with restrictive mode `0600` for secrets:
 - `client/config/wireguard.conf` (mode `0600`)
 - `client/linux/sing-box.json` (mode `0600`; contains the WireGuard private key)
-- sidecar copy of `wireguard.conf` next to the LLG executable (best-effort on import, mode `0600`)
 - `client/config/llg-settings.json` (mode `0644`), runtime state, and logs under `logs/`
 
-On Linux, importing a config also keeps a sidecar copy of `wireguard.conf` next to the LLG executable (best-effort, mode `0600`) when the chosen source file is elsewhere. Delete that copy too if you remove LLG or share the folder — it contains your private key.
+Importing a config copies it into `client/config/wireguard.conf` inside LLG's data directory and leaves the source file untouched; LLG does not create a sidecar copy next to the executable. A pre-existing sidecar `wireguard.conf` next to the executable is still discovered if present. Delete any such manually placed sidecar too if you remove LLG or share the folder — it contains your private key.
 
 On Windows, LLG stores data under `%LOCALAPPDATA%\LLG` with inherited user-profile ACLs (trusted single-user PC; restrict access yourself if others share the PC):
 - `client\config\wireguard.conf`, `client\windows\llg-wg.conf`, `client\windows\sing-box.json`
 - `deps\` dependency downloads and `logs\`
-- sidecar `wireguard.conf` next to the executable if imported from there
+
+Importing a config copies it into `client\config\wireguard.conf` and leaves the source file untouched; no sidecar `wireguard.conf` is created next to the executable. A pre-existing sidecar is still discovered if present.
 
 LLG displays only the config address, endpoint, and VPS address in the GUI/status output — never the private key or preshared key. Generated configs are written atomically with restrictive permissions where supported; the Linux `sing-box.json` is mode `0600`.
 
@@ -51,11 +51,11 @@ The platform manifest is embedded in the binary (baseline) and can be refreshed 
 1. Generate a new client config on your server (for example in wg-easy) with a new key pair, or replace the peer/key in your existing config.
 2. Stop LLG completely (**Stop LLG** in the LLG window, or `llg stop`/Ctrl+C in `llg run`).
 3. In the LLG window click **Import wireguard.conf...** and select the new file (on Windows the GUI runs as Administrator; you can also use `llg-windows-x86_64.exe setup --wg-config PATH`).
-4. On both Linux and Windows, the new config replaces the saved config and sidecar copy; your app list and tier in `llg-settings.json` are preserved. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start.
+4. On both Linux and Windows, the new config replaces the saved config in LLG's data directory; the source file is untouched, your app list and tier in `llg-settings.json` are preserved, and no sidecar copy is created. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start.
 5. Revoke/delete the old peer on the server once the new one works.
 
 On the server (see [llg-server](https://github.com/Snake-Host/llg-server)), treat `wg-easy/etc_wireguard/` as secrets; keep backups outside the repository and restrict access to the VPS.
 
 ## If you share logs or screenshots
 
-Prefer **Export diagnostics...** / `llg diagnostics export` over raw files because keys, config contents, home paths, and IPs are redacted before export. Before sharing a screenshot of the LLG window or a terminal, check that it does not include your WireGuard config file contents, private keys, or endpoint details. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys. Also remember the sidecar `wireguard.conf` copy next to the executable described above. Review any diagnostics zip before sharing it.
+Prefer **Export diagnostics...** / `llg diagnostics export` over raw files because keys, config contents, home paths, and IPs are redacted before export. Before sharing a screenshot of the LLG window or a terminal, check that it does not include your WireGuard config file contents, private keys, or endpoint details. The LLG window omits private keys, but your terminal output, server admin UI, or file manager may show paths or keys. If you keep a manually placed sidecar `wireguard.conf` next to the executable, remember it contains your private key. Review any diagnostics zip before sharing it.

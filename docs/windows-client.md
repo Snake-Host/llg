@@ -54,8 +54,9 @@ By default LLG uses `%LOCALAPPDATA%\LLG`. Set `LLG_HOME` to override it.
 - `client\windows\sing-box.json` — generated routing/TUN config
 - `client\windows\llg-wg.conf` — generated kernel WireGuard config for the `llg-wg` service
 - `logs\llg.log`, `logs\sing-box.log`, `logs\speederv2.log`, `logs\wireguard.log` (each plus rotated `.1.log` … `.4.log`) — local per-component JSON-line logs
-- `wireguard.conf` next to `llg-windows-x86_64.exe` — also kept as a sidecar copy on import (best-effort)
 - WireGuard for Windows itself is installed system-wide at `C:\Program Files\WireGuard\wireguard.exe` (official MSI)
+
+LLG imports a WireGuard config into `client\config\wireguard.conf` inside `%LOCALAPPDATA%\LLG` and leaves the original file untouched; it does not create a copy next to `llg-windows-x86_64.exe`. A pre-existing sidecar `wireguard.conf` next to the executable is still discovered by the GUI/CLI if present.
 
 Old files from earlier LLG versions (routing-profile databases, old scripts, or legacy payload folders) are ignored; LLG has no migration path and does not read them. You can delete old files manually if you no longer need them.
 
@@ -70,7 +71,7 @@ The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows chi
 
 ## Updating without wiping your settings
 
-- **Importing a new `wireguard.conf`** validates the config and replaces the saved config (and sidecar copy); your app list and tier are preserved. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start. If the config is invalid, nothing is changed.
+- **Importing a new WireGuard config** (a `.conf` file with any name) validates it and replaces the saved config inside LLG's data directory; the original file is left untouched and no copy is created next to the executable. Your app list and tier are preserved. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start. If the config is invalid, nothing is changed.
 - **Check for updates** fetches the latest pinned runtime manifest and downloads only changed components (every artifact is SHA-256 verified; WireGuard MSI verified too). The previous version keeps working if a download or hash check fails.
 - **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
@@ -94,4 +95,4 @@ LLG targets a trusted single-user personal PC: data lives under `%LOCALAPPDATA%\
 
 ## Stopping and uninstalling
 
-Use **Stop LLG** in the LLG window or `llg-windows-x86_64.exe stop`. To remove LLG, delete `%LOCALAPPDATA%\LLG` and `llg-windows-x86_64.exe`; also remove the sidecar `wireguard.conf` next to the executable. To remove the `llg-wg` kernel tunnel service, run **Stop LLG**/`stop` first. WireGuard for Windows can be uninstalled separately from Settings → Apps if no longer needed. Remove the `LLG ...` firewall rules in Windows Security → Firewall & network protection → Advanced settings if you want to clean those up too.
+Use **Stop LLG** in the LLG window or `llg-windows-x86_64.exe stop`. To remove LLG, delete `%LOCALAPPDATA%\LLG` and `llg-windows-x86_64.exe`; if you manually placed a sidecar `wireguard.conf` next to the executable, remove it too. To remove the `llg-wg` kernel tunnel service, run **Stop LLG**/`stop` first. WireGuard for Windows can be uninstalled separately from Settings → Apps if no longer needed. Remove the `LLG ...` firewall rules in Windows Security → Firewall & network protection → Advanced settings if you want to clean those up too.

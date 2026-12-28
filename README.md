@@ -19,7 +19,7 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 
 ## Quick start
 
-You need your own WireGuard client config named **`wireguard.conf`**. It is not included in the repository.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in the repository.
 
 ### Linux (GUI)
 

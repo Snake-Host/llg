@@ -4,7 +4,7 @@ LLG routes only selected apps through a low-latency WireGuard + UDPspeeder tunne
 
 ![How LLG works](images/how-it-works.png)
 
-You need your own WireGuard client config named `wireguard.conf` (rename your `.conf` file to `wireguard.conf`). Keep it private: it contains your private key. It is not included in this repository.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). Keep it private: it contains your private key. It is not included in this repository.
 
 ## Linux
 

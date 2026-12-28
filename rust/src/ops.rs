@@ -70,11 +70,6 @@ pub fn import_wireguard_config(layout: &Layout, source: &Path) -> Result<ApplyOu
     if !paths_equal(source, &saved) {
         write_secret_atomic(&saved, &source_bytes)?;
     }
-    if let Ok(sidecar) = crate::sidecar_wg_config() {
-        if !paths_equal(source, &sidecar) && !paths_equal(&saved, &sidecar) {
-            let _ = write_secret_atomic(&sidecar, &source_bytes);
-        }
-    }
     Ok(ApplyOutcome { wg, vps_addr })
 }
 
@@ -197,6 +192,26 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(layout.wireguard_conf()).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn import_does_not_create_sidecar_config() {
+        let tmp = TempDir::new().unwrap();
+        let layout = Layout::new(tmp.path().join("home"));
+        let source = tmp.path().join("test.conf");
+        fs::write(&source, config_text()).unwrap();
+        let sidecar = crate::sidecar_wg_config().unwrap();
+        let _ = fs::remove_file(&sidecar);
+        import_wireguard_config(&layout, &source).unwrap();
+        assert!(
+            !sidecar.exists(),
+            "import unexpectedly created sidecar config {}",
+            sidecar.display()
+        );
+        assert!(!tmp.path().join("wireguard.conf").exists());
+        assert!(source.is_file());
+        assert_eq!(fs::read(&source).unwrap(), config_text().as_bytes());
+        assert_eq!(fs::read(layout.wireguard_conf()).unwrap(), config_text().as_bytes());
     }
 
     #[test]

@@ -27,7 +27,7 @@ By default LLG uses `~/.local/share/llg` (or `$XDG_DATA_HOME/llg` if set). Set `
 - `client/config/llg.lock` — single-instance lock for this `LLG_HOME`
 - `client/linux/sing-box.json` — generated routing/TUN config (mode `0600`; contains your WireGuard private key)
 - `logs/llg.log`, `logs/sing-box.log`, `logs/speederv2.log` (each plus rotated `.1.log` … `.4.log`) — local per-component JSON-line logs; Linux WireGuard endpoint output is in `sing-box.log`
-- `wireguard.conf` next to the `llg-linux-x86_64` executable — on import LLG also keeps a copy here (best-effort, mode `0600`) when the selected source file is elsewhere
+- `client/config/wireguard.conf` — LLG's saved copy of the imported config; importing leaves your original file in place and does not create a copy next to the executable. A pre-existing `wireguard.conf` next to the executable is still discovered if present.
 
 Legacy routing-profile databases and files from older client builds are ignored; LLG has no migration path and does not read them. You can delete old files manually if you no longer need them.
 
@@ -63,7 +63,7 @@ Apps are stored in `client/config/llg-settings.json` and become `sing-box` proce
 
 ## Updating without wiping your settings
 
-- **Importing a new `wireguard.conf`** validates the config and replaces the saved config (and sidecar copy); your app list and tier are preserved. If the config is invalid, nothing is changed.
+- **Importing a new WireGuard config** (a `.conf` file with any name) validates it and copies it into LLG's data directory as the saved config; the original file is left untouched and no copy is created next to the executable. Your app list and tier are preserved. If the config is invalid, nothing is changed.
 - **Check for updates** fetches the latest pinned runtime manifest and downloads only components whose version changed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails. Because dependency paths include the version, re-check the TUN permission guidance after updating `sing-box`.
 - **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
@@ -96,4 +96,4 @@ llg diagnostics export [PATH]  # writes a redacted diagnostics zip
 
 ## Stopping and uninstalling
 
-Click **Stop LLG** in the LLG window, press Ctrl+C in `llg run`, or run `llg stop`. To remove LLG, delete the data folder (`~/.local/share/llg` or your `$LLG_HOME`), the `llg-linux-x86_64` binary, and any sidecar `wireguard.conf` next to the binary (it contains your private key). Generated `sing-box.json` under `client/linux/` is deleted with the data folder.
+Click **Stop LLG** in the LLG window, press Ctrl+C in `llg run`, or run `llg stop`. To remove LLG, delete the data folder (`~/.local/share/llg` or your `$LLG_HOME`) and the `llg-linux-x86_64` binary. If you manually placed a sidecar `wireguard.conf` next to the binary for discovery, remove it too (it contains your private key); LLG does not create a sidecar copy when importing. Generated `sing-box.json` under `client/linux/` is deleted with the data folder.
