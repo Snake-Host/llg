@@ -8,8 +8,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 
-const CLSID_NET_FW_POLICY2: GUID = GUID::from_u128(0xe2b3c97f_6ae1_41ac_817a_1e47221f10cb);
-const CLSID_NET_FW_RULE: GUID = GUID::from_u128(0x2c5bc43e_3369_4c33_ab0c_be9469677af4);
+const CLSID_NET_FW_POLICY2: GUID =
+    GUID::from_u128(super::windows_parse::NET_FW_POLICY2_CLSID_U128);
+const CLSID_NET_FW_RULE: GUID = GUID::from_u128(super::windows_parse::NET_FW_RULE_CLSID_U128);
 
 pub fn ensure_rules(rules: &[(String, PathBuf)]) -> Result<(), String> {
     if rules.is_empty() {

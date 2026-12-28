@@ -114,6 +114,9 @@ pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+pub const NET_FW_POLICY2_CLSID_U128: u128 = 0xe2b3c97f_6ae1_41ac_817a_f6f92166d7dd;
+pub const NET_FW_RULE_CLSID_U128: u128 = 0x2c5bc43e_3369_4c33_ab0c_be9469677af4;
+
 fn tokenize_windows_command_line(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -257,6 +260,12 @@ mod tests {
             Some("firefox.exe".to_string())
         );
         assert_eq!(app_name_from_path(Path::new("C:\\")), None);
+    }
+
+    #[test]
+    fn firewall_com_clsid_constants_match_windows_registry() {
+        assert_eq!(NET_FW_POLICY2_CLSID_U128, 0xe2b3c97f_6ae1_41ac_817a_f6f92166d7dd);
+        assert_eq!(NET_FW_RULE_CLSID_U128, 0x2c5bc43e_3369_4c33_ab0c_be9469677af4);
     }
 
     #[test]

@@ -191,6 +191,19 @@ fn status_internal() -> Result<TunnelStatus, String> {
     }
 }
 
+fn wait_for_running(timeout: Duration) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if status_internal()?.running {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
 pub fn prepare(layout: &Layout) -> Result<(), String> {
     let source = layout.wireguard_conf();
     if !source.is_file() {
@@ -244,26 +257,26 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
         }
     }
 
-    if !status_internal()?.running {
+    // `wireguard.exe /installtunnelservice` and SCM transitions can leave the
+    // service in StartPending briefly; give it time to reach Running before
+    // requesting an explicit start.
+    if !wait_for_running(Duration::from_secs(2))? {
         unsafe {
             let Some(service) = open_service(SERVICE_START | SERVICE_QUERY_STATUS)? else {
                 return Err("llg-wg tunnel service was not found".to_string());
             };
-            let result = StartServiceW(service, None)
-                .map_err(|err| format!("failed to start llg-wg tunnel service: {err}"));
+            let result = StartServiceW(service, None);
             let _ = CloseServiceHandle(service);
-            result?;
+            if let Err(err) = result {
+                let already_running = err.code().0 == 0x80070420u32 as i32;
+                if !already_running {
+                    return Err(format!("failed to start llg-wg tunnel service: {err}"));
+                }
+            }
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if status_internal()?.running {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err("llg-wg tunnel service did not reach Running state".to_string());
-        }
-        thread::sleep(Duration::from_millis(200));
+    if !wait_for_running(Duration::from_secs(15))? {
+        return Err("llg-wg tunnel service did not reach Running state".to_string());
     }
     set_manual_startup()?;
     super::windows_network::ensure_tunnel_route()?;
@@ -291,7 +304,12 @@ pub fn stop(layout: &Layout) -> Result<(), String> {
     }
     run_wireguard(&["/uninstalltunnelservice", "llg-wg"])?;
     if !wait_for_installed(false, Duration::from_secs(10))? {
-        return Err("llg-wg tunnel service did not stop/uninstall".to_string());
+        // A service that was still starting can take a moment before the
+        // uninstall request is honored; retry once within a bounded wait.
+        let _ = run_wireguard(&["/uninstalltunnelservice", "llg-wg"]);
+        if !wait_for_installed(false, Duration::from_secs(10))? {
+            return Err("llg-wg tunnel service did not stop/uninstall".to_string());
+        }
     }
     Ok(())
 }

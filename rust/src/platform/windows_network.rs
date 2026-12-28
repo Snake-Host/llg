@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GetIpForwardTable2, SetIpForwardEntry2, GAA_FLAG_SKIP_ANYCAST,
-    GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
-    MIB_IPFORWARD_ROW2
+    CreateIpForwardEntry2, GetAdaptersAddresses, GetIpForwardTable2, SetIpForwardEntry2,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_TUNNEL,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{
@@ -211,7 +211,9 @@ fn try_ensure_tunnel_route() -> Result<(), String> {
         row.NextHop = next_hop;
         row.Metric = TUNNEL_METRIC;
         row.Protocol = MIB_IPPROTO_NETMGMT;
-        let created = SetIpForwardEntry2(&row);
+        row.ValidLifetime = u32::MAX;
+        row.PreferredLifetime = u32::MAX;
+        let created = CreateIpForwardEntry2(&row);
         if created != ERROR_SUCCESS {
             return Err(format!(
                 "failed to create llg-wg default route (error {})",
