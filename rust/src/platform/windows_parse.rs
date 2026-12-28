@@ -117,8 +117,14 @@ pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
 pub const NET_FW_POLICY2_CLSID_U128: u128 = 0xe2b3c97f_6ae1_41ac_817a_f6f92166d7dd;
 pub const NET_FW_RULE_CLSID_U128: u128 = 0x2c5bc43e_3369_4c33_ab0c_be9469677af4;
 
-fn windows_release_prefix(build: u32) -> &'static str {
-    if build >= 22000 { "Windows 11" } else { "Windows 10" }
+fn windows_release_prefix(build: u32) -> Option<&'static str> {
+    if build == 0 {
+        None
+    } else if build >= 22000 {
+        Some("Windows 11")
+    } else {
+        Some("Windows 10")
+    }
 }
 
 fn windows_edition_from_id(edition_id: &str) -> String {
@@ -139,20 +145,24 @@ pub fn format_windows_distro(product_name: &str, edition_id: &str, build: u32) -
     for prefix in ["Windows 11", "Windows 10"] {
         if let Some(rest) = product.strip_prefix(prefix) {
             let rest = rest.trim();
+            let Some(release) = windows_release_prefix(build) else {
+                return product.to_string();
+            };
             if !rest.is_empty() {
-                return format!("{} {}", windows_release_prefix(build), rest);
+                return format!("{release} {rest}");
             }
-            return windows_release_prefix(build).to_string();
+            return release.to_string();
         }
     }
     if !product.is_empty() {
         return product.to_string();
     }
     let edition = windows_edition_from_id(edition_id);
-    if edition.is_empty() {
-        windows_release_prefix(build).to_string()
-    } else {
-        format!("{} {}", windows_release_prefix(build), edition)
+    match windows_release_prefix(build) {
+        Some(release) if edition.is_empty() => release.to_string(),
+        Some(release) => format!("{release} {edition}"),
+        None if edition.is_empty() => "Windows".to_string(),
+        None => format!("Windows {edition}"),
     }
 }
 
@@ -343,6 +353,11 @@ mod tests {
             "Windows 11 Home"
         );
         assert_eq!(format_windows_distro("", "", 26100), "Windows 11");
+        assert_eq!(format_windows_distro("", "", 0), "Windows");
+        assert_eq!(
+            format_windows_distro("", "Professional", 0),
+            "Windows Pro"
+        );
         assert_eq!(
             format_windows_build("26100", Some(4652)),
             "26100.4652"

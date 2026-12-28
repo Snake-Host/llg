@@ -381,6 +381,24 @@ fn looks_like_ipv6(token: &str) -> bool {
     }
 }
 
+fn is_rust_path_ipv6_candidate(token: &str, previous: Option<u8>) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !(previous.is_ascii_alphanumeric() || previous == b'_') {
+        return false;
+    }
+    let looks_like_scope = |rest: &str| {
+        !rest.is_empty()
+            && !rest.contains(':')
+            && rest.chars().all(|ch| ch.is_ascii_hexdigit())
+    };
+    token
+        .strip_prefix("::")
+        .is_some_and(looks_like_scope)
+        || token.strip_suffix("::").is_some_and(looks_like_scope)
+}
+
 fn mask_ipv6(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut output = String::with_capacity(input.len());
@@ -399,17 +417,15 @@ fn mask_ipv6(input: &str) -> String {
             }
         }
         if is_ipv6_token_char(bytes[index])
-            && (index == 0
-                || (!is_ipv6_token_char(bytes[index - 1])
-                    && !bytes[index - 1].is_ascii_alphanumeric()
-                    && bytes[index - 1] != b'_'))
+            && (index == 0 || !is_ipv6_token_char(bytes[index - 1]))
         {
             let start = index;
             while index < bytes.len() && is_ipv6_token_char(bytes[index]) {
                 index += 1;
             }
             let token = &input[start..index];
-            if looks_like_ipv6(token) {
+            let previous = start.checked_sub(1).map(|position| bytes[position]);
+            if looks_like_ipv6(token) && !is_rust_path_ipv6_candidate(token, previous) {
                 output.push_str("<IP>");
             } else {
                 output.push_str(token);
@@ -679,6 +695,18 @@ mod tests {
             assert!(!redacted.contains(forbidden), "leaked {forbidden}: {redacted}");
         }
         assert!(redacted.contains("sing-box=1.14.11"));
+    }
+
+    #[test]
+    fn redact_masks_ipv6_after_word_prefixes_without_breaking_rust_paths() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let text = r#"src:2001:db8::1 ipv6:2001:db8::1 v6:2001:db8::1 {"target":"llg::component","message":"std::thread llg::engine"}"#;
+        let redacted = redact_text(text, &[], &layout);
+        assert!(!redacted.contains("2001:db8"), "{redacted}");
+        assert!(redacted.contains("llg::component"), "{redacted}");
+        assert!(redacted.contains("std::thread"), "{redacted}");
+        assert!(redacted.contains("llg::engine"), "{redacted}");
     }
 
     #[test]
