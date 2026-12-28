@@ -96,6 +96,7 @@ pub fn generate_singbox_config(
                 "address": wg.address,
                 "private_key": wg.private_key,
                 "mtu": wg.mtu,
+                "bind_interface": "lo",
                 "peers": [peer],
             }]);
         }
@@ -207,6 +208,7 @@ mod tests {
             .all(|o| o.get("bind_interface").is_none()));
         let endpoint = &config["endpoints"][0];
         assert_eq!(endpoint["type"], "wireguard");
+        assert_eq!(endpoint["bind_interface"], "lo");
         assert_eq!(endpoint["tag"], "llg-wg");
         assert_eq!(endpoint["address"], serde_json::json!(["10.77.0.2/32"]));
         assert_eq!(endpoint["private_key"], "priv-key");
