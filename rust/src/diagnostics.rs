@@ -53,6 +53,10 @@ pub fn default_export_path(layout: &Layout) -> PathBuf {
         .join(format!("llg-diagnostics-{stamp}-{}.zip", std::process::id()))
 }
 
+fn deps_summary_label(installed: Option<String>, ready: bool) -> String {
+    installed.unwrap_or_else(|| if ready { "detected".to_string() } else { "none".to_string() })
+}
+
 pub fn export_diagnostics(
     layout: &Layout,
     manifest: &Manifest,
@@ -69,7 +73,10 @@ pub fn export_diagnostics(
     }
     let mut deps_summary = BTreeMap::new();
     for (name, component) in &manifest.components {
-        let installed = deps::installed_version(layout, name).unwrap_or_else(|| "none".to_string());
+        let installed = deps_summary_label(
+            deps::installed_version(layout, name),
+            deps::is_ready(layout, name, component),
+        );
         deps_summary.insert(
             name.clone(),
             format!("installed={installed} target={}", component.version),
@@ -252,6 +259,13 @@ mod tests {
         }
         assert!(log_text.contains("[REDACTED]"), "{log_text}");
         assert!(log_text.contains("<IP>"), "{log_text}");
+    }
+
+    #[test]
+    fn deps_summary_labels_ready_components_as_detected() {
+        assert_eq!(deps_summary_label(None, true), "detected");
+        assert_eq!(deps_summary_label(None, false), "none");
+        assert_eq!(deps_summary_label(Some("1.1.1".to_string()), false), "1.1.1");
     }
 
     #[test]
