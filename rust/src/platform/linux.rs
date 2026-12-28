@@ -280,7 +280,7 @@ fn prereq_guidance_from(tun_exists: bool, has_cap: bool, sing_box_hint: &str) ->
             sing_box_hint
         };
         messages.push(format!(
-            "TUN/WireGuard mode needs network permission (CAP_NET_ADMIN) on {hint}. LLG requests privilege escalation (pkexec) to apply missing permissions when you start LLG or install/update dependencies; if that is unavailable, run `sudo setcap cap_net_admin=ep {hint}`."
+            "TUN/WireGuard mode needs network permission (CAP_NET_ADMIN) on {hint}. LLG requests privilege escalation (pkexec, graphical sudo prompt, or terminal sudo) to apply missing permissions when you start LLG or install/update dependencies; if that is unavailable, run `sudo setcap cap_net_admin=ep {hint}`."
         ));
     }
     messages
@@ -394,25 +394,63 @@ fn pkexec_setcap_args(setcap: &Path, target: &Path) -> Vec<std::ffi::OsString> {
     ]
 }
 
-fn request_cap_net_admin(target: &Path) -> Result<(), String> {
-    let manual = format!(
-        "sudo setcap cap_net_admin=ep {}",
-        shell_quote(&target.to_string_lossy())
-    );
-    let Some(pkexec) = find_program("pkexec") else {
-        return Err(format!(
-            "{} is missing CAP_NET_ADMIN, and pkexec is not available to request privilege escalation. Run `{manual}` manually, then retry.",
-            target.display()
-        ));
+fn sudo_setcap_args(setcap: &Path, target: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        std::ffi::OsString::from("-S"),
+        std::ffi::OsString::from("-p"),
+        std::ffi::OsString::from(""),
+        setcap.as_os_str().to_os_string(),
+        std::ffi::OsString::from("cap_net_admin=ep"),
+        target.as_os_str().to_os_string(),
+    ]
+}
+
+fn terminal_launch_args(prefix: &[&str], sudo: &Path, setcap: &Path, target: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = prefix
+        .iter()
+        .map(|arg| std::ffi::OsString::from(*arg))
+        .collect();
+    args.push(sudo.as_os_str().to_os_string());
+    args.push(setcap.as_os_str().to_os_string());
+    args.push(std::ffi::OsString::from("cap_net_admin=ep"));
+    args.push(target.as_os_str().to_os_string());
+    args
+}
+
+fn stdio_is_terminal() -> bool {
+    unsafe {
+        libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1
+    }
+}
+
+fn graphical_session() -> bool {
+    let present = |name: &str| {
+        std::env::var_os(name)
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
     };
-    let Some(setcap) = find_program("setcap") else {
-        return Err(format!(
-            "{} is missing CAP_NET_ADMIN, but the setcap utility was not found. Install libcap and run `{manual}` manually, then retry.",
+    present("DISPLAY") || present("WAYLAND_DISPLAY")
+}
+
+fn verify_capability_after(target: &Path, manual: &str, how: &str) -> Result<(), String> {
+    if file_has_cap_net_admin(target) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{how} completed, but {} still lacks CAP_NET_ADMIN. Run `{manual}` manually, then retry.",
             target.display()
-        ));
-    };
-    let output = Command::new(&pkexec)
-        .args(pkexec_setcap_args(&setcap, target))
+        ))
+    }
+}
+
+fn run_pkexec_cap_net_admin(
+    pkexec: &Path,
+    setcap: &Path,
+    target: &Path,
+    manual: &str,
+) -> Result<(), String> {
+    let output = Command::new(pkexec)
+        .args(pkexec_setcap_args(setcap, target))
         .stdin(Stdio::null())
         .output()
         .map_err(|err| {
@@ -436,13 +474,180 @@ fn request_cap_net_admin(target: &Path) -> Result<(), String> {
             target.display()
         ));
     }
-    if !file_has_cap_net_admin(target) {
+    verify_capability_after(target, manual, "privilege escalation")
+}
+
+fn askpass_password() -> Option<Result<String, String>> {
+    for (program, args) in [
+        ("zenity", vec!["--password", "--title=LLG administrator permission"]),
+        ("kdialog", vec!["--password", "LLG administrator permission"]),
+    ] {
+        let Some(path) = find_program(program) else {
+            continue;
+        };
+        let output = match Command::new(&path).args(&args).output() {
+            Ok(output) => output,
+            Err(_) => continue,
+        };
+        if !output.status.success() {
+            return Some(Err(format!(
+                "privilege escalation was cancelled ({program}). Click Start LLG again to retry."
+            )));
+        }
+        let password = String::from_utf8_lossy(&output.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if password.is_empty() {
+            return Some(Err(
+                "privilege escalation was cancelled (empty password). Click Start LLG again to retry."
+                    .to_string(),
+            ));
+        }
+        return Some(Ok(password));
+    }
+    None
+}
+
+fn run_sudo_with_password(
+    sudo: &Path,
+    setcap: &Path,
+    target: &Path,
+    password: &str,
+    manual: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = Command::new(sudo)
+        .args(sudo_setcap_args(setcap, target))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            format!(
+                "failed to start sudo to grant CAP_NET_ADMIN to {}: {err}. Run `{manual}` manually, then retry.",
+                target.display()
+            )
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(password.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    let output = child.wait_with_output().map_err(|err| {
+        format!(
+            "failed waiting for sudo to grant CAP_NET_ADMIN to {}: {err}. Run `{manual}` manually, then retry.",
+            target.display()
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
         return Err(format!(
-            "privilege escalation completed, but {} still lacks CAP_NET_ADMIN. Run `{manual}` manually, then retry.",
+            "sudo could not grant CAP_NET_ADMIN to {} ({detail}). Run `{manual}` manually, then retry.",
             target.display()
         ));
     }
-    Ok(())
+    verify_capability_after(target, manual, "sudo setcap")
+}
+
+fn run_terminal_sudo(
+    terminal: &Path,
+    args: &[std::ffi::OsString],
+    target: &Path,
+    manual: &str,
+) -> Result<(), String> {
+    let status = Command::new(terminal)
+        .args(args)
+        .status()
+        .map_err(|err| {
+            format!(
+                "failed to start terminal privilege prompt ({}) for {}: {err}. Run `{manual}` manually, then retry.",
+                terminal.display(),
+                target.display()
+            )
+        })?;
+    if !status.success() {
+        return Err(format!(
+            "terminal privilege prompt for {} was cancelled or failed ({status}). Run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    }
+    verify_capability_after(target, manual, "terminal sudo")
+}
+
+fn request_cap_net_admin(target: &Path) -> Result<(), String> {
+    let manual = format!(
+        "sudo setcap cap_net_admin=ep {}",
+        shell_quote(&target.to_string_lossy())
+    );
+    let Some(setcap) = find_program("setcap") else {
+        return Err(format!(
+            "{} is missing CAP_NET_ADMIN, but the setcap utility was not found. Install libcap and run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    };
+    if let Some(pkexec) = find_program("pkexec") {
+        return run_pkexec_cap_net_admin(&pkexec, &setcap, target, &manual);
+    }
+
+    if let Some(sudo) = find_program("sudo") {
+        if stdio_is_terminal() {
+            let status = Command::new(&sudo)
+                .args([
+                    std::ffi::OsString::from(setcap.as_os_str()),
+                    std::ffi::OsString::from("cap_net_admin=ep"),
+                    target.as_os_str().to_os_string(),
+                ])
+                .status()
+                .map_err(|err| {
+                    format!(
+                        "failed to start sudo to grant CAP_NET_ADMIN to {}: {err}. Run `{manual}` manually, then retry.",
+                        target.display()
+                    )
+                })?;
+            if !status.success() {
+                return Err(format!(
+                    "sudo could not grant CAP_NET_ADMIN to {} ({status}). Run `{manual}` manually, then retry.",
+                    target.display()
+                ));
+            }
+            return verify_capability_after(target, &manual, "sudo setcap");
+        }
+
+        if graphical_session() {
+            if let Some(password) = askpass_password() {
+                let password = password?;
+                return run_sudo_with_password(&sudo, &setcap, target, &password, &manual);
+            }
+
+            let terminals: &[(&str, &[&str])] = &[
+                ("konsole", &["-e"]),
+                ("gnome-terminal", &["--wait", "--"]),
+                ("kgx", &["--wait", "-e"]),
+                ("ptyxis", &["--standalone", "--"]),
+                ("xfce4-terminal", &["--disable-server", "-x"]),
+                ("xterm", &["-e"]),
+                ("alacritty", &["-e"]),
+                ("x-terminal-emulator", &["-e"]),
+                ("xdg-terminal-exec", &["--"]),
+            ];
+            for (name, prefix) in terminals {
+                let Some(terminal) = find_program(name) else {
+                    continue;
+                };
+                let args = terminal_launch_args(prefix, &sudo, &setcap, target);
+                return run_terminal_sudo(&terminal, &args, target, &manual);
+            }
+        }
+    }
+
+    Err(format!(
+        "{} is missing CAP_NET_ADMIN, and no privilege escalation method is available (pkexec or sudo terminal/graphical prompt). Run `{manual}` manually, then retry.",
+        target.display()
+    ))
 }
 
 const APP_ICONS: &[(u32, &[u8])] = &[
@@ -643,6 +848,30 @@ mod tests {
             std::ffi::OsString::from("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box")
         );
         assert_eq!(shell_quote("/tmp/a b'c"), "'/tmp/a b'\\''c'");
+    }
+
+    #[test]
+    fn sudo_and_terminal_setcap_arguments_target_exact_binary() {
+        let setcap = Path::new("/usr/bin/setcap");
+        let target = Path::new("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box");
+        let sudo = Path::new("/usr/bin/sudo");
+        let args = sudo_setcap_args(setcap, target);
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsString::from("-S"),
+                std::ffi::OsString::from("-p"),
+                std::ffi::OsString::from(""),
+                std::ffi::OsString::from("/usr/bin/setcap"),
+                std::ffi::OsString::from("cap_net_admin=ep"),
+                std::ffi::OsString::from("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box"),
+            ]
+        );
+        let terminal_args = terminal_launch_args(&["--wait", "--"], sudo, setcap, target);
+        assert_eq!(terminal_args[0], std::ffi::OsString::from("--wait"));
+        assert_eq!(terminal_args[1], std::ffi::OsString::from("--"));
+        assert_eq!(terminal_args[2], std::ffi::OsString::from("/usr/bin/sudo"));
+        assert_eq!(terminal_args[4], std::ffi::OsString::from("cap_net_admin=ep"));
     }
 
     #[test]

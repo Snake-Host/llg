@@ -22,7 +22,7 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 
 > Changing tiers, apps, or config needs LLG stopped; click **Stop LLG** first. Settings are saved atomically to `client/config/llg-settings.json`.
 
-> **TUN / WireGuard permissions:** LLG checks the installed `sing-box` binary for `CAP_NET_ADMIN`. If it is missing, LLG requests privilege escalation via pkexec to apply `setcap cap_net_admin=ep` to that exact binary (and checks again after dependency updates). If the prompt is unavailable or cancelled, LLG shows the manual command as a fallback — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
+> **TUN / WireGuard permissions:** LLG checks the installed `sing-box` binary for `CAP_NET_ADMIN`. If it is missing, LLG requests privilege escalation (pkexec, graphical sudo dialog, or terminal sudo prompt) to apply `setcap cap_net_admin=ep` to that exact binary (and checks again after dependency updates). If the prompt is unavailable or cancelled, LLG shows the manual command as a fallback — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
 ## Windows (GUI, requires Administrator)
 
