@@ -5,6 +5,111 @@ use crate::assets::Layout;
 use super::RunningProcess;
 use std::path::{Path, PathBuf};
 
+pub fn system_info() -> super::SystemInfo {
+    use super::windows_parse::{format_windows_build, format_windows_distro, format_windows_kernel};
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD,
+        RRF_RT_REG_SZ,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn reg_string(name: &str) -> Option<String> {
+        let subkey = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let value_name = wide(name);
+        let mut buffer = vec![0u16; 1024];
+        let mut size = (buffer.len() * 2) as u32;
+        let mut value_type = REG_VALUE_TYPE(0);
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(value_name.as_ptr()),
+                RRF_RT_REG_SZ,
+                Some(&mut value_type),
+                Some(buffer.as_mut_ptr() as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        if status.0 != 0 || value_type != REG_SZ || size < 2 {
+            return None;
+        }
+        let len = ((size as usize) / 2).min(buffer.len());
+        let end = buffer[..len]
+            .iter()
+            .position(|character| *character == 0)
+            .unwrap_or(len);
+        if end == 0 {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&buffer[..end]))
+        }
+    }
+
+    fn reg_dword(name: &str) -> Option<u32> {
+        let subkey = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let value_name = wide(name);
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut value_type = REG_VALUE_TYPE(0);
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(value_name.as_ptr()),
+                RRF_RT_REG_DWORD,
+                Some(&mut value_type),
+                Some(&mut value as *mut u32 as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        if status.0 == 0 && value_type == REG_DWORD && size >= 4 {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    let product_name = reg_string("ProductName").unwrap_or_default();
+    let edition_id = reg_string("EditionID").unwrap_or_default();
+    let version = reg_string("DisplayVersion")
+        .or_else(|| reg_string("ReleaseId"))
+        .unwrap_or_else(|| "unknown".to_string());
+    let current_build = reg_string("CurrentBuildNumber")
+        .or_else(|| reg_string("CurrentBuild"))
+        .unwrap_or_default();
+    let build_number = current_build
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .or_else(|| reg_dword("CurrentBuild"))
+        .unwrap_or(0);
+    let ubr = reg_dword("UBR");
+    let major = reg_dword("CurrentMajorVersionNumber").unwrap_or(10);
+    let minor = reg_dword("CurrentMinorVersionNumber").unwrap_or(0);
+    let build_str = if current_build.trim().is_empty() {
+        if build_number == 0 {
+            String::new()
+        } else {
+            build_number.to_string()
+        }
+    } else {
+        current_build.trim().to_string()
+    };
+    super::SystemInfo {
+        os: "windows".to_string(),
+        distro: format_windows_distro(&product_name, &edition_id, build_number),
+        version,
+        build: format_windows_build(&build_str, ubr),
+        kernel_version: format_windows_kernel(major, minor, &build_str, ubr),
+        arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
 pub fn process_identity(pid: u32) -> Option<super::ProcessIdentity> {
     super::windows_process::process_identity(pid)
 }

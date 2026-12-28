@@ -20,6 +20,16 @@ pub struct TunnelStatus {
     pub manual_startup: bool,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct SystemInfo {
+    pub os: String,
+    pub distro: String,
+    pub version: String,
+    pub build: String,
+    pub kernel_version: String,
+    pub arch: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessIdentity {
     pub pid: u32,

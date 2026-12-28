@@ -117,6 +117,68 @@ pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
 pub const NET_FW_POLICY2_CLSID_U128: u128 = 0xe2b3c97f_6ae1_41ac_817a_f6f92166d7dd;
 pub const NET_FW_RULE_CLSID_U128: u128 = 0x2c5bc43e_3369_4c33_ab0c_be9469677af4;
 
+fn windows_release_prefix(build: u32) -> &'static str {
+    if build >= 22000 { "Windows 11" } else { "Windows 10" }
+}
+
+fn windows_edition_from_id(edition_id: &str) -> String {
+    let trimmed = edition_id.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "core" | "corecountryspecific" | "coresinglelanguage" => "Home".to_string(),
+        "professional" | "professionaln" | "professionaleducation" => "Pro".to_string(),
+        "education" | "educationn" | "educationcountryspecific" => "Education".to_string(),
+        "enterprise" | "enterprisen" | "enterpriseeducation" => "Enterprise".to_string(),
+        "iotenterprise" => "IoT Enterprise".to_string(),
+        "" => String::new(),
+        _ => trimmed.to_string(),
+    }
+}
+
+pub fn format_windows_distro(product_name: &str, edition_id: &str, build: u32) -> String {
+    let product = product_name.trim();
+    for prefix in ["Windows 11", "Windows 10"] {
+        if let Some(rest) = product.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return format!("{} {}", windows_release_prefix(build), rest);
+            }
+            return windows_release_prefix(build).to_string();
+        }
+    }
+    if !product.is_empty() {
+        return product.to_string();
+    }
+    let edition = windows_edition_from_id(edition_id);
+    if edition.is_empty() {
+        windows_release_prefix(build).to_string()
+    } else {
+        format!("{} {}", windows_release_prefix(build), edition)
+    }
+}
+
+pub fn format_windows_build(current_build: &str, ubr: Option<u32>) -> String {
+    let build = current_build.trim();
+    if build.is_empty() {
+        return "unknown".to_string();
+    }
+    match ubr {
+        Some(ubr) if !build.contains('.') => format!("{build}.{ubr}"),
+        _ => build.to_string(),
+    }
+}
+
+pub fn format_windows_kernel(major: u32, minor: u32, build: &str, ubr: Option<u32>) -> String {
+    let build = build.trim();
+    if build.is_empty() {
+        return "unknown".to_string();
+    }
+    let base = format!("{major}.{minor}.{build}");
+    match ubr {
+        Some(ubr) if !build.contains('.') => format!("{base}.{ubr}"),
+        _ => base,
+    }
+}
+
 fn tokenize_windows_command_line(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -260,6 +322,42 @@ mod tests {
             Some("firefox.exe".to_string())
         );
         assert_eq!(app_name_from_path(Path::new("C:\\")), None);
+    }
+
+    #[test]
+    fn windows_distro_and_build_formatting() {
+        assert_eq!(
+            format_windows_distro("Windows 10 Pro", "Professional", 26100),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            format_windows_distro("Windows 10 Pro", "Professional", 19045),
+            "Windows 10 Pro"
+        );
+        assert_eq!(
+            format_windows_distro("", "Professional", 26100),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            format_windows_distro("", "Core", 26100),
+            "Windows 11 Home"
+        );
+        assert_eq!(format_windows_distro("", "", 26100), "Windows 11");
+        assert_eq!(
+            format_windows_build("26100", Some(4652)),
+            "26100.4652"
+        );
+        assert_eq!(format_windows_build("26100", None), "26100");
+        assert_eq!(format_windows_build("", None), "unknown");
+        assert_eq!(
+            format_windows_kernel(10, 0, "26100", Some(4652)),
+            "10.0.26100.4652"
+        );
+        assert_eq!(
+            format_windows_kernel(10, 0, "26100", None),
+            "10.0.26100"
+        );
+        assert_eq!(format_windows_kernel(10, 0, "", Some(1)), "unknown");
     }
 
     #[test]

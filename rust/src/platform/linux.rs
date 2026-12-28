@@ -1,11 +1,87 @@
 //! Linux platform implementation: processes, permissions guidance, and lifecycle stubs.
 
-use super::{ProcessIdentity, RunningProcess, TunnelStatus};
+use super::{ProcessIdentity, RunningProcess, SystemInfo, TunnelStatus};
 use crate::assets::Layout;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+fn unquote_os_release(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn parse_os_release(text: &str) -> BTreeMap<String, String> {
+    let mut values = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        values.insert(key.to_string(), unquote_os_release(value));
+    }
+    values
+}
+
+pub fn system_info_from_parts(os_release: &str, uname_release: &str) -> SystemInfo {
+    let fields = parse_os_release(os_release);
+    let pick = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|key| {
+            fields
+                .get(*key)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let kernel_version = if uname_release.trim().is_empty() {
+        "unknown".to_string()
+    } else {
+        uname_release.trim().to_string()
+    };
+    SystemInfo {
+        os: "linux".to_string(),
+        distro: pick(&["PRETTY_NAME", "NAME"]).unwrap_or_else(|| "Linux".to_string()),
+        version: pick(&["VERSION_ID", "VERSION"]).unwrap_or_else(|| "unknown".to_string()),
+        build: pick(&["BUILD_ID"]).unwrap_or_else(|| "unknown".to_string()),
+        kernel_version,
+        arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
+fn uname_release() -> String {
+    let mut uts = std::mem::MaybeUninit::<libc::utsname>::uninit();
+    let result = unsafe { libc::uname(uts.as_mut_ptr()) };
+    if result != 0 {
+        return String::new();
+    }
+    let uts = unsafe { uts.assume_init() };
+    let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) };
+    release.to_string_lossy().to_string()
+}
+
+pub fn system_info() -> SystemInfo {
+    let os_release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    system_info_from_parts(&os_release, &uname_release())
+}
 
 pub fn process_identity(pid: u32) -> Option<ProcessIdentity> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -370,6 +446,31 @@ mod tests {
             .any(|m| m.contains("CAP_NET_ADMIN") && m.contains("/opt/sing-box")));
         assert!(no_cap.iter().all(|m| !m.contains("sudo llg")));
         assert!(prereq_guidance_from(true, true, "").is_empty());
+    }
+
+    #[test]
+    fn parse_os_release_handles_quotes_and_fallbacks() {
+        let text = "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\nID=cachyos\nVERSION_ID=\"1\"\nBUILD_ID=rolling\n";
+        let parsed = parse_os_release(text);
+        assert_eq!(parsed.get("PRETTY_NAME").map(String::as_str), Some("CachyOS"));
+        assert_eq!(parsed.get("ID").map(String::as_str), Some("cachyos"));
+        let info = system_info_from_parts(text, "7.4.0-2-cachyos");
+        assert_eq!(info.os, "linux");
+        assert_eq!(info.arch, std::env::consts::ARCH);
+        assert_eq!(info.distro, "CachyOS");
+        assert_eq!(info.version, "1");
+        assert_eq!(info.build, "rolling");
+        assert_eq!(info.kernel_version, "7.4.0-2-cachyos");
+
+        let fallback = system_info_from_parts("", "");
+        assert_eq!(fallback.distro, "Linux");
+        assert_eq!(fallback.version, "unknown");
+        assert_eq!(fallback.build, "unknown");
+        assert_eq!(fallback.kernel_version, "unknown");
+
+        let name_only = system_info_from_parts("NAME=\"Test Distro\"\nVERSION=\"42\"\n", "6.1.0");
+        assert_eq!(name_only.distro, "Test Distro");
+        assert_eq!(name_only.version, "42");
     }
 
     #[test]
