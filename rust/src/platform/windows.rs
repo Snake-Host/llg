@@ -29,8 +29,8 @@ pub fn lan_ipv4() -> Result<String, String> {
     super::windows_network::lan_ipv4()
 }
 
-pub fn ensure_tunnel_route() -> Result<(), String> {
-    super::windows_network::ensure_tunnel_route()
+pub fn ensure_tunnel_route(layout: &Layout) -> Result<(), String> {
+    super::windows_network::ensure_tunnel_route(layout)
 }
 
 pub fn ensure_firewall_allows(rules: &[(String, PathBuf)]) -> Result<(), String> {

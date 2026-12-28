@@ -314,7 +314,7 @@ pub fn lan_ipv4() -> Result<String, String> {
     Err("LAN IPv4 detection is not used on Linux".to_string())
 }
 
-pub fn ensure_tunnel_route() -> Result<(), String> {
+pub fn ensure_tunnel_route(_layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 

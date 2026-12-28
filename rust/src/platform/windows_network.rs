@@ -1,3 +1,5 @@
+use crate::assets::Layout;
+use crate::logging;
 use crate::platform::validate_lan_ipv4;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -106,7 +108,7 @@ pub fn lan_ipv4() -> Result<String, String> {
     }
 }
 
-pub fn ensure_tunnel_route() -> Result<(), String> {
+pub fn ensure_tunnel_route(layout: &Layout) -> Result<(), String> {
     let mut attempts = 0u32;
     let result = super::windows_parse::retry_with_timeout(
         Duration::from_secs(15),
@@ -115,18 +117,30 @@ pub fn ensure_tunnel_route() -> Result<(), String> {
             attempts += 1;
             match try_ensure_tunnel_route() {
                 Ok(()) => {
-                    tracing::info!(attempts, "llg-wg adapter and route ready");
+                    logging::log_component_line(
+                        layout,
+                        "wireguard",
+                        &format!("llg-wg adapter and route ready (attempt {attempts})"),
+                    );
                     Ok(())
                 }
                 Err(err) => {
-                    tracing::debug!(attempts, error = %err, "waiting for llg-wg adapter/route");
+                    logging::log_component_line(
+                        layout,
+                        "wireguard",
+                        &format!("waiting for llg-wg adapter/route (attempt {attempts}): {err}"),
+                    );
                     Err(err)
                 }
             }
         },
     );
     if let Err(err) = &result {
-        tracing::warn!(attempts, error = %err, "llg-wg adapter/route not ready before timeout");
+        logging::log_component_line(
+            layout,
+            "wireguard",
+            &format!("llg-wg adapter/route not ready before timeout ({attempts} attempts): {err}"),
+        );
     }
     result
 }

@@ -216,18 +216,19 @@ fn acquire_lock(layout: &Layout) -> Result<(PathBuf, u32), String> {
     Err(format!("failed to acquire lock {}", path.display()))
 }
 
-fn capture_child(child: &mut Child, component: &'static str) {
+fn capture_child(child: &mut Child, component: &'static str, layout: Layout) {
     if let Some(stdout) = child.stdout.take() {
+        let layout = layout.clone();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().flatten() {
-                logging::log_child_line(component, false, &line);
+                logging::log_child_line(&layout, component, false, &line);
             }
         });
     }
     if let Some(stderr) = child.stderr.take() {
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().flatten() {
-                logging::log_child_line(component, true, &line);
+                logging::log_child_line(&layout, component, true, &line);
             }
         });
     }
@@ -474,7 +475,12 @@ impl Engine {
                     &args,
                     &self.layout.platform_dir,
                 )?;
-                capture_child(&mut child, "speederv2");
+                capture_child(&mut child, "speederv2", self.layout.clone());
+                logging::log_component_line(
+                    &self.layout,
+                    "speederv2",
+                    &format!("started pid {}", child.id()),
+                );
                 match new_child_identity(&child) {
                     Ok(identity) => Ok((child, identity)),
                     Err(err) => {
@@ -501,7 +507,12 @@ impl Engine {
                 let mut child = self
                     .backend
                     .spawn_singbox(&components.sing_box, &config_path)?;
-                capture_child(&mut child, "sing-box");
+                capture_child(&mut child, "sing-box", self.layout.clone());
+                logging::log_component_line(
+                    &self.layout,
+                    "sing-box",
+                    &format!("started pid {}", child.id()),
+                );
                 match new_child_identity(&child) {
                     Ok(identity) => Ok((child, identity)),
                     Err(err) => {

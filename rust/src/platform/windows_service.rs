@@ -138,9 +138,20 @@ fn set_manual_startup() -> Result<(), String> {
     }
 }
 
-fn run_wireguard(args: &[&str]) -> Result<(), String> {
-    let exe = wireguard_exe()?;
-    let mut cmd = Command::new(exe);
+fn run_wireguard(layout: &Layout, args: &[&str]) -> Result<(), String> {
+    let exe = match wireguard_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            crate::logging::log_component_line(layout, "wireguard", &err);
+            return Err(err);
+        }
+    };
+    crate::logging::log_component_line(
+        layout,
+        "wireguard",
+        &format!("running wireguard.exe {}", args.join(" ")),
+    );
+    let mut cmd = Command::new(&exe);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -153,11 +164,36 @@ fn run_wireguard(args: &[&str]) -> Result<(), String> {
     let output = cmd
         .output()
         .map_err(|err| format!("failed to run wireguard.exe: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Err(if stderr.is_empty() { stdout } else { stderr });
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            &format!("wireguard stdout: {}", line.trim()),
+        );
     }
+    for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            &format!("wireguard stderr: {}", line.trim()),
+        );
+    }
+    if !output.status.success() {
+        let message = if stderr.is_empty() { stdout } else { stderr };
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            &format!("wireguard.exe failed ({}): {message}", output.status),
+        );
+        return Err(message);
+    }
+    crate::logging::log_component_line(
+        layout,
+        "wireguard",
+        &format!("wireguard.exe completed ({})", output.status),
+    );
     Ok(())
 }
 
@@ -205,6 +241,7 @@ fn wait_for_running(timeout: Duration) -> Result<bool, String> {
 }
 
 pub fn prepare(layout: &Layout) -> Result<(), String> {
+    crate::logging::log_component_line(layout, "wireguard", "preparing llg-wg tunnel");
     let source = layout.wireguard_conf();
     if !source.is_file() {
         return Err(format!(
@@ -235,6 +272,11 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
             .map(|path| super::windows_parse::service_command_matches_config(path, &conf_path))
             .unwrap_or(false);
         if !owned {
+            crate::logging::log_component_line(
+                layout,
+                "wireguard",
+                "llg-wg tunnel service belongs to a different LLG_HOME",
+            );
             return Err(format!(
                 "llg-wg tunnel service belongs to a different LLG_HOME ({}). Stop that LLG instance first.",
                 registered.as_deref().unwrap_or("unknown config")
@@ -245,21 +287,37 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
     let needs_fresh_install = existing.is_none() || config_changed;
     if needs_fresh_install {
         if existing.is_some() {
-            run_wireguard(&["/uninstalltunnelservice", "llg-wg"])?;
+            run_wireguard(layout, &["/uninstalltunnelservice", "llg-wg"])?;
             if !wait_for_installed(false, Duration::from_secs(10))? {
+                crate::logging::log_component_line(
+                    layout,
+                    "wireguard",
+                    "llg-wg tunnel service did not uninstall",
+                );
                 return Err("llg-wg tunnel service did not uninstall".to_string());
             }
         }
         let conf_text = conf_path.to_string_lossy().to_string();
-        run_wireguard(&["/installtunnelservice", &conf_text])?;
+        run_wireguard(layout, &["/installtunnelservice", &conf_text])?;
         if !wait_for_installed(true, Duration::from_secs(15))? {
+            crate::logging::log_component_line(
+                layout,
+                "wireguard",
+                "wireguard.exe did not create the llg-wg tunnel service",
+            );
             return Err("wireguard.exe did not create the llg-wg tunnel service".to_string());
         }
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            "installed llg-wg tunnel service",
+        );
     }
 
     // `wireguard.exe /installtunnelservice` and SCM transitions can leave the
     // service in StartPending briefly; give it time to reach Running before
     // requesting an explicit start.
+    crate::logging::log_component_line(layout, "wireguard", "starting llg-wg tunnel service");
     if !wait_for_running(Duration::from_secs(2))? {
         unsafe {
             let Some(service) = open_service(SERVICE_START | SERVICE_QUERY_STATUS)? else {
@@ -276,10 +334,22 @@ pub fn prepare(layout: &Layout) -> Result<(), String> {
         }
     }
     if !wait_for_running(Duration::from_secs(15))? {
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            "llg-wg tunnel service did not reach Running state",
+        );
         return Err("llg-wg tunnel service did not reach Running state".to_string());
     }
+    crate::logging::log_component_line(layout, "wireguard", "llg-wg tunnel service is running");
     set_manual_startup()?;
-    super::windows_network::ensure_tunnel_route()?;
+    crate::logging::log_component_line(
+        layout,
+        "wireguard",
+        "set llg-wg tunnel service startup to Manual",
+    );
+    super::windows_network::ensure_tunnel_route(layout)?;
+    crate::logging::log_component_line(layout, "wireguard", "llg-wg tunnel ready");
     Ok(())
 }
 
@@ -297,19 +367,31 @@ pub fn stop(layout: &Layout) -> Result<(), String> {
         .map(|path| super::windows_parse::service_command_matches_config(path, &layout.kernel_wg_conf()))
         .unwrap_or(false);
     if !owned {
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            "llg-wg tunnel service belongs to a different LLG_HOME; leaving it running",
+        );
         return Err(format!(
             "llg-wg tunnel service belongs to a different LLG_HOME ({}); leaving it running.",
             registered.as_deref().unwrap_or("unknown config")
         ));
     }
-    run_wireguard(&["/uninstalltunnelservice", "llg-wg"])?;
+    crate::logging::log_component_line(layout, "wireguard", "stopping llg-wg tunnel service");
+    run_wireguard(layout, &["/uninstalltunnelservice", "llg-wg"])?;
     if !wait_for_installed(false, Duration::from_secs(10))? {
         // A service that was still starting can take a moment before the
         // uninstall request is honored; retry once within a bounded wait.
-        let _ = run_wireguard(&["/uninstalltunnelservice", "llg-wg"]);
+        let _ = run_wireguard(layout, &["/uninstalltunnelservice", "llg-wg"]);
         if !wait_for_installed(false, Duration::from_secs(10))? {
+            crate::logging::log_component_line(
+                layout,
+                "wireguard",
+                "llg-wg tunnel service did not stop/uninstall",
+            );
             return Err("llg-wg tunnel service did not stop/uninstall".to_string());
         }
     }
+    crate::logging::log_component_line(layout, "wireguard", "llg-wg tunnel service stopped");
     Ok(())
 }

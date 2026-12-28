@@ -1,4 +1,5 @@
 use crate::assets::Layout;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -12,6 +13,7 @@ pub const LOG_MAX_FILES: usize = 5;
 
 static REGISTERED_SECRETS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static PANIC_HOOK: Once = Once::new();
+static LOG_STORE: OnceLock<Arc<LogStore>> = OnceLock::new();
 
 fn registered_secrets() -> &'static Mutex<Vec<String>> {
     REGISTERED_SECRETS.get_or_init(|| Mutex::new(Vec::new()))
@@ -54,19 +56,18 @@ pub fn log_dir(layout: &Layout) -> PathBuf {
 }
 
 pub struct LoggingGuard {
-    file: Arc<Mutex<RollingFile>>,
+    store: Arc<LogStore>,
 }
 
 impl Drop for LoggingGuard {
     fn drop(&mut self) {
-        if let Ok(mut file) = self.file.lock() {
-            let _ = file.flush();
-        }
+        let _ = self.store.flush_all();
     }
 }
 
 pub struct RollingFile {
     dir: PathBuf,
+    stem: String,
     max_bytes: u64,
     max_files: usize,
     file: File,
@@ -74,13 +75,21 @@ pub struct RollingFile {
 }
 
 impl RollingFile {
-    pub fn new(dir: PathBuf, max_bytes: u64, max_files: usize) -> Result<Self, String> {
+    pub fn new(
+        dir: PathBuf,
+        stem: &str,
+        max_bytes: u64,
+        max_files: usize,
+    ) -> Result<Self, String> {
         if max_files == 0 {
             return Err("max_files must be greater than zero".to_string());
         }
+        if stem.trim().is_empty() {
+            return Err("log file stem must not be empty".to_string());
+        }
         fs::create_dir_all(&dir)
             .map_err(|err| format!("failed to create log directory {}: {err}", dir.display()))?;
-        let active = dir.join("llg.log");
+        let active = dir.join(format!("{stem}.log"));
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -89,6 +98,7 @@ impl RollingFile {
         let current_size = file.metadata().map(|m| m.len()).unwrap_or(0);
         Ok(Self {
             dir,
+            stem: stem.to_string(),
             max_bytes,
             max_files,
             file,
@@ -97,11 +107,11 @@ impl RollingFile {
     }
 
     fn rotated_path(&self, index: usize) -> PathBuf {
-        self.dir.join(format!("llg.{index}.log"))
+        self.dir.join(format!("{}.{index}.log", self.stem))
     }
 
     fn rotate(&mut self) -> Result<(), String> {
-        let active = self.dir.join("llg.log");
+        let active = self.dir.join(format!("{}.log", self.stem));
         let rotated_count = self.max_files.saturating_sub(1);
         if rotated_count == 0 {
             self.file = File::create(&active)
@@ -149,6 +159,120 @@ impl RollingFile {
     pub fn flush(&mut self) -> Result<(), String> {
         self.file.flush().map_err(|err| format!("failed to flush log: {err}"))
     }
+}
+
+pub struct LogStore {
+    dir: PathBuf,
+    max_bytes: u64,
+    max_files: usize,
+    files: Mutex<BTreeMap<String, Arc<Mutex<RollingFile>>>>,
+}
+
+impl LogStore {
+    fn new(layout: &Layout, max_bytes: u64, max_files: usize) -> Result<Self, String> {
+        let store = Self {
+            dir: log_dir(layout),
+            max_bytes,
+            max_files,
+            files: Mutex::new(BTreeMap::new()),
+        };
+        store.channel("llg")?;
+        Ok(store)
+    }
+
+    fn channel(&self, channel: &str) -> Result<Arc<Mutex<RollingFile>>, String> {
+        let mut files = self
+            .files
+            .lock()
+            .map_err(|_| "log store lock poisoned".to_string())?;
+        if let Some(file) = files.get(channel) {
+            return Ok(file.clone());
+        }
+        let rolling = RollingFile::new(
+            self.dir.clone(),
+            channel,
+            self.max_bytes,
+            self.max_files,
+        )?;
+        let file = Arc::new(Mutex::new(rolling));
+        files.insert(channel.to_string(), file.clone());
+        Ok(file)
+    }
+
+    fn append_line(&self, layout: &Layout, channel: &str, line: &str) -> Result<(), String> {
+        let file = self.channel(channel)?;
+        let redacted = redact_text(line, &[], layout);
+        let mut file = file
+            .lock()
+            .map_err(|_| "log lock poisoned".to_string())?;
+        file.write_log_line(&redacted)
+    }
+
+    fn flush_all(&self) -> Result<(), String> {
+        let files: Vec<Arc<Mutex<RollingFile>>> = {
+            let files = self
+                .files
+                .lock()
+                .map_err(|_| "log store lock poisoned".to_string())?;
+            files.values().cloned().collect()
+        };
+        for file in files {
+            let mut file = file
+                .lock()
+                .map_err(|_| "log lock poisoned".to_string())?;
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+fn channel_for_component(component: &str) -> &'static str {
+    match component.trim().to_ascii_lowercase().as_str() {
+        "sing-box" | "sing_box" => "sing-box",
+        "speederv2" | "speederv2.exe" | "udpspeeder" | "udpspeeder.exe" => "speederv2",
+        "wireguard" | "wireguard.exe" => "wireguard",
+        _ => "llg",
+    }
+}
+
+fn component_log_json(component: &str, line: &str, is_stderr: Option<bool>) -> String {
+    let mut fields = serde_json::Map::new();
+    fields.insert("message".to_string(), serde_json::Value::String(line.to_string()));
+    fields.insert(
+        "component".to_string(),
+        serde_json::Value::String(component.to_string()),
+    );
+    if let Some(is_stderr) = is_stderr {
+        fields.insert("stderr".to_string(), serde_json::Value::Bool(is_stderr));
+    }
+    let timestamp = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+        .to_string();
+    serde_json::json!({
+        "timestamp": timestamp,
+        "level": "INFO",
+        "fields": fields,
+        "target": "llg::component"
+    })
+    .to_string()
+}
+
+fn write_component_log(layout: &Layout, component: &str, line: &str, is_stderr: Option<bool>) {
+    let Some(store) = LOG_STORE.get() else {
+        return;
+    };
+    let channel = channel_for_component(component);
+    let payload = component_log_json(component, line, is_stderr);
+    if let Err(err) = store.append_line(layout, channel, &payload) {
+        tracing::warn!(
+            error = %redact_text(&err, &[], layout),
+            "failed to write component log"
+        );
+    }
+}
+
+pub fn log_component_line(layout: &Layout, component: &str, line: &str) {
+    write_component_log(layout, component, line, None);
 }
 
 pub fn register_redaction_secrets(secrets: &[String]) {
@@ -469,11 +593,10 @@ pub fn init_logging(layout: &Layout, level: LogLevel) -> Result<LoggingGuard, St
         .ok()
         .and_then(|value| LogLevel::parse(&value))
         .unwrap_or(level);
-    let dir = log_dir(layout);
-    let rolling = RollingFile::new(dir, LOG_MAX_BYTES, LOG_MAX_FILES)?;
-    let file = Arc::new(Mutex::new(rolling));
+    let store = Arc::new(LogStore::new(layout, LOG_MAX_BYTES, LOG_MAX_FILES)?);
+    let file = store.channel("llg")?;
     let writer = RedactingMakeWriter {
-        file: file.clone(),
+        file,
         layout: layout.clone(),
     };
     let filter = EnvFilter::new(selected.as_str());
@@ -484,6 +607,7 @@ pub fn init_logging(layout: &Layout, level: LogLevel) -> Result<LoggingGuard, St
         .finish();
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|err| format!("failed to initialize logging: {err}"))?;
+    let _ = LOG_STORE.set(store.clone());
     PANIC_HOOK.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
             let payload = info
@@ -500,11 +624,11 @@ pub fn init_logging(layout: &Layout, level: LogLevel) -> Result<LoggingGuard, St
             tracing::error!(panic = %payload, location = %location, backtrace = %backtrace, "panic");
         }));
     });
-    Ok(LoggingGuard { file })
+    Ok(LoggingGuard { store })
 }
 
-pub fn log_child_line(component: &str, is_stderr: bool, line: &str) {
-    tracing::info!(component = component, stderr = is_stderr, "{}", line);
+pub fn log_child_line(layout: &Layout, component: &str, is_stderr: bool, line: &str) {
+    write_component_log(layout, component, line, Some(is_stderr));
 }
 
 #[cfg(test)]
@@ -572,7 +696,7 @@ mod tests {
         let win_home = tmp.path().join(r"Users\Alice\AppData\Local\LLG");
         let layout = crate::assets::Layout::new(win_home.clone());
         let dir = tmp.path().join("logs");
-        let rolling = RollingFile::new(dir.clone(), 4096, 3).unwrap();
+        let rolling = RollingFile::new(dir.clone(), "llg", 4096, 3).unwrap();
         let file = std::sync::Arc::new(std::sync::Mutex::new(rolling));
         let mut writer = RedactingWriter::new(file, layout);
         let home_text = win_home.to_string_lossy().to_string();
@@ -597,7 +721,7 @@ mod tests {
     #[test]
     fn rolling_file_rotates_and_retains_oldest_bound() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let mut rolling = RollingFile::new(tmp.path().to_path_buf(), 8, 3).unwrap();
+        let mut rolling = RollingFile::new(tmp.path().to_path_buf(), "llg", 8, 3).unwrap();
         rolling.write_log_line("one\n").unwrap();
         rolling.write_log_line("two\n").unwrap();
         rolling.write_log_line("three\n").unwrap();
@@ -622,7 +746,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let layout = layout(&tmp);
         let dir = log_dir(&layout);
-        let rolling = RollingFile::new(dir.clone(), 1024, 3).unwrap();
+        let rolling = RollingFile::new(dir.clone(), "llg", 1024, 3).unwrap();
         let file = std::sync::Arc::new(std::sync::Mutex::new(rolling));
         let mut writer = RedactingWriter::new(file.clone(), layout.clone());
         writer.write_all(b"ip=203.0.113.10 partial").unwrap();
@@ -643,7 +767,7 @@ mod tests {
         let layout = layout(&tmp);
         register_redaction_secrets(&["registered-secret-key".to_string()]);
         let dir = log_dir(&layout);
-        let rolling = RollingFile::new(dir.clone(), 1024, 3).unwrap();
+        let rolling = RollingFile::new(dir.clone(), "llg", 1024, 3).unwrap();
         let file = std::sync::Arc::new(std::sync::Mutex::new(rolling));
         let mut writer = RedactingWriter::new(file, layout);
         writer.write_all(b"key registered-secret-key\n").unwrap();
@@ -652,4 +776,74 @@ mod tests {
         assert!(!content.contains("registered-secret-key"), "{content}");
         assert!(content.contains("[REDACTED]"), "{content}");
     }
+
+    #[test]
+    fn component_logs_are_separate_and_redacted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        register_redaction_secrets(&["component-secret".to_string()]);
+        let store = LogStore::new(&layout, 4096, 3).unwrap();
+        let home = layout.home.to_string_lossy().to_string();
+        for channel in ["llg", "sing-box", "speederv2", "wireguard"] {
+            store
+                .append_line(
+                    &layout,
+                    channel,
+                    &format!(
+                        "{channel} component-secret {home}/Game/foo.exe vps=203.0.113.10 v6=2001:db8::1"
+                    ),
+                )
+                .unwrap();
+        }
+        let dir = log_dir(&layout);
+        for (channel, file) in [
+            ("llg", "llg.log"),
+            ("sing-box", "sing-box.log"),
+            ("speederv2", "speederv2.log"),
+            ("wireguard", "wireguard.log"),
+        ] {
+            let content = fs::read_to_string(dir.join(file)).unwrap();
+            assert!(content.contains(channel), "{file}: {content}");
+            assert!(!content.contains("component-secret"), "{file}: {content}");
+            assert!(!content.contains(&home), "{file}: {content}");
+            assert!(!content.contains("203.0.113.10"), "{file}: {content}");
+            assert!(!content.contains("2001:db8::1"), "{file}: {content}");
+            assert!(content.contains("[REDACTED]"), "{file}: {content}");
+            assert!(content.contains("<IP>"), "{file}: {content}");
+        }
+        let llg_only = fs::read_to_string(dir.join("llg.log")).unwrap();
+        assert!(!llg_only.contains("sing-box"), "{llg_only}");
+        assert!(!llg_only.contains("speederv2"), "{llg_only}");
+        assert!(!llg_only.contains("wireguard"), "{llg_only}");
+    }
+
+    #[test]
+    fn component_rotation_is_per_channel() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let store = LogStore::new(&layout, 8, 3).unwrap();
+        store.append_line(&layout, "llg", "llg line").unwrap();
+        for index in 0..4 {
+            store
+                .append_line(&layout, "sing-box", &format!("sing box line {index}"))
+                .unwrap();
+        }
+        let dir = log_dir(&layout);
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(names.contains(&"llg.log".to_string()), "{names:?}");
+        assert!(!names.contains(&"llg.1.log".to_string()), "{names:?}");
+        assert!(names.contains(&"sing-box.log".to_string()), "{names:?}");
+        assert!(names.contains(&"sing-box.1.log".to_string()), "{names:?}");
+        assert!(names.contains(&"sing-box.2.log".to_string()), "{names:?}");
+        assert!(!names.contains(&"sing-box.3.log".to_string()), "{names:?}");
+        let active = fs::read_to_string(dir.join("sing-box.log")).unwrap();
+        assert!(active.contains("sing box line 3"), "{active}");
+        let rotated = fs::read_to_string(dir.join("sing-box.1.log")).unwrap();
+        assert!(rotated.contains("sing box line 2"), "{rotated}");
+    }
+
 }
