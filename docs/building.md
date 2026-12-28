@@ -5,6 +5,7 @@
 - Rust toolchain (stable) with Cargo
 - For the Linux GUI build: a normal Linux desktop toolchain (no GTK/WebKit dev libraries are required — the GUI uses egui and `rfd` via xdg-desktop-portal)
 - For Windows builds: `rustup target add x86_64-pc-windows-msvc` and `cargo install cargo-xwin --locked` (or build natively on Windows and run `cargo check --locked` / `cargo test --locked` there)
+- For portable Linux release binaries: `podman` or `docker` (used automatically to build inside `rust:1-bookworm` against Debian 12's glibc 2.36, so the binary runs on Debian 13 and other older-glibc distributions)
 
 ## Build locally
 
@@ -12,7 +13,7 @@
 ./rust/build.sh
 ```
 
-This builds the Linux binary as `dist/llg-linux-x86_64` and, if the Windows target/cargo-xwin are available, cross-builds `dist/llg-windows-x86_64.exe`.
+This builds the Linux binary as `dist/llg-linux-x86_64` inside `rust:1-bookworm` by default (pulling the image if needed) and, if the Windows target/cargo-xwin are available, cross-builds `dist/llg-windows-x86_64.exe` on the host. Set `LLG_LOCAL_BUILD=1` to build the Linux binary against the host glibc instead (for local testing only). `LLG_LINUX_BUILD_IMAGE` can override the container image.
 
 Both Linux and Windows binaries are small: neither embeds `speederv2`, `sing-box`, or other runtime binaries; those (and WireGuard for Windows on Windows) are downloaded/verified at runtime from the pinned platform manifests. The Windows executable manifest stays `asInvoker`; LLG self-elevates via UAC for GUI, `setup`, `run`, and `stop` while `status`/`diagnostics export` remain read-only. The Windows GUI uses `eframe`'s `wgpu` (DX12/WARP) renderer so it also runs on VMs without OpenGL.
 
