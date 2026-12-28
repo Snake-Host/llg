@@ -445,6 +445,71 @@ fn request_cap_net_admin(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const APP_ICONS: &[(u32, &[u8])] = &[
+    (16, include_bytes!("../../assets/icons/llg-16.png")),
+    (24, include_bytes!("../../assets/icons/llg-24.png")),
+    (32, include_bytes!("../../assets/icons/llg-32.png")),
+    (48, include_bytes!("../../assets/icons/llg-48.png")),
+    (64, include_bytes!("../../assets/icons/llg-64.png")),
+    (128, include_bytes!("../../assets/icons/llg-128.png")),
+    (256, include_bytes!("../../assets/icons/llg-256.png")),
+    (512, include_bytes!("../../assets/llg-icon.png")),
+];
+
+fn desktop_exec_quote(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$");
+    format!("\"{escaped}\"")
+}
+
+fn desktop_entry_text(executable: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=LossLessGaming\nComment=Route selected games through WireGuard + UDPspeeder\nExec={}\nIcon=llg\nTerminal=false\nCategories=Network;Utility;\nStartupNotify=true\nStartupWMClass=llg\n",
+        desktop_exec_quote(executable)
+    )
+}
+
+fn install_desktop_integration_in(data_home: &Path, executable: &Path) -> Result<bool, String> {
+    let mut changed = false;
+    for (size, bytes) in APP_ICONS {
+        let path = data_home
+            .join("icons")
+            .join("hicolor")
+            .join(format!("{size}x{size}"))
+            .join("apps")
+            .join("llg.png");
+        changed |= crate::assets::write_if_changed(&path, bytes, false)?;
+    }
+    let desktop_path = data_home.join("applications").join("llg.desktop");
+    let desktop = desktop_entry_text(executable);
+    changed |= crate::assets::write_if_changed(&desktop_path, desktop.as_bytes(), false)?;
+    Ok(changed)
+}
+
+fn xdg_data_home() -> Result<PathBuf, String> {
+    if let Some(raw) = std::env::var_os("XDG_DATA_HOME") {
+        let path = PathBuf::from(raw);
+        if !path.as_os_str().is_empty() && path.is_absolute() {
+            return Ok(path);
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| "HOME is not set; cannot determine user data directory".to_string())?;
+    Ok(PathBuf::from(home).join(".local").join("share"))
+}
+
+pub fn install_desktop_integration() -> Result<(), String> {
+    let data_home = xdg_data_home()?;
+    let executable = std::env::current_exe()
+        .map_err(|err| format!("cannot locate current executable: {err}"))?;
+    install_desktop_integration_in(&data_home, &executable)?;
+    Ok(())
+}
+
 pub fn ensure_runtime_permissions(layout: &Layout) -> Result<(), String> {
     if !Path::new("/dev/net/tun").exists() {
         return Err(
@@ -578,6 +643,31 @@ mod tests {
             std::ffi::OsString::from("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box")
         );
         assert_eq!(shell_quote("/tmp/a b'c"), "'/tmp/a b'\\''c'");
+    }
+
+    #[test]
+    fn desktop_integration_installs_entry_and_icons() {
+        let tmp = TempDir::new().unwrap();
+        let data_home = tmp.path().join("share");
+        let executable = Path::new("/home/u/My Apps/llg-linux-x86_64");
+        assert!(install_desktop_integration_in(&data_home, executable).unwrap());
+        assert!(!install_desktop_integration_in(&data_home, executable).unwrap());
+        let desktop =
+            fs::read_to_string(data_home.join("applications/llg.desktop")).unwrap();
+        assert!(desktop.contains("Name=LossLessGaming"), "{desktop}");
+        assert!(desktop.contains("Icon=llg"), "{desktop}");
+        assert!(desktop.contains("StartupWMClass=llg"), "{desktop}");
+        assert!(
+            desktop.contains("Exec=\"/home/u/My Apps/llg-linux-x86_64\""),
+            "{desktop}"
+        );
+        for size in [16, 24, 32, 48, 64, 128, 256, 512] {
+            let path = data_home.join(format!(
+                "icons/hicolor/{size}x{size}/apps/llg.png"
+            ));
+            let bytes = fs::read(&path).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{}", path.display());
+        }
     }
 
     #[test]

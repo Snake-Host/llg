@@ -94,6 +94,7 @@ llg diagnostics export [PATH]  # writes a redacted diagnostics zip
   The versioned path changes after dependency updates, but LLG checks and offers to apply the capability again automatically for the new binary. On distributions that split `setcap` into a package, install `libcap2-bin`/`libcap` or use your distro's equivalent.
 - If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module on your system.
 - LLG does not call package managers or arbitrary shell commands; the only privilege escalation it requests is `pkexec` running `setcap` on the installed `sing-box` binary.
+- On Linux, starting the GUI installs a `llg.desktop` launcher entry and themed icons (`llg.png`) under `~/.local/share/applications` and `~/.local/share/icons/hicolor`, and sets the Wayland `app_id` to `llg`, so KDE/GNOME/X11 show the LLG icon and group the window correctly.
 
 ## Stopping and uninstalling
 

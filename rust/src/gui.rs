@@ -1093,10 +1093,15 @@ pub fn run(layout: Layout) -> Result<(), String> {
     require_display(display.as_deref(), wayland.as_deref())?;
     let manifest = Manifest::embedded()?;
     let engine = Arc::new(Engine::new(layout.clone())?);
+    if let Err(err) = platform::install_desktop_integration() {
+        let safe = logging::redact_text(&err, &[], &layout);
+        tracing::warn!(error = %safe, "failed to install desktop integration");
+    }
     let icon = load_app_icon()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([720.0, 720.0])
+            .with_app_id("llg")
             .with_icon(icon),
         ..Default::default()
     };
