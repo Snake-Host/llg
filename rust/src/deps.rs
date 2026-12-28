@@ -109,6 +109,7 @@ pub fn msi_install_args(msi_path: &Path) -> Vec<String> {
         msi_path.to_string_lossy().to_string(),
         "/qn".to_string(),
         "/norestart".to_string(),
+        "DO_NOT_LAUNCH=1".to_string(),
     ]
 }
 
@@ -1042,7 +1043,10 @@ mod tests {
     #[test]
     fn msi_install_args_and_exit_codes() {
         let args = msi_install_args(Path::new("/tmp/wg.msi"));
-        assert_eq!(args, vec!["/i", "/tmp/wg.msi", "/qn", "/norestart"]);
+        assert_eq!(
+            args,
+            vec!["/i", "/tmp/wg.msi", "/qn", "/norestart", "DO_NOT_LAUNCH=1"]
+        );
         assert!(msi_exit_code_success(0));
         assert!(msi_exit_code_success(3010));
         assert!(!msi_exit_code_success(1));

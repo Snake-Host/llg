@@ -1082,14 +1082,22 @@ impl LlgApp {
     }
 }
 
+fn load_app_icon() -> Result<egui::IconData, String> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/llg-icon.png"))
+        .map_err(|err| format!("invalid embedded LLG icon: {err}"))
+}
+
 pub fn run(layout: Layout) -> Result<(), String> {
     let display = env::var("DISPLAY").ok();
     let wayland = env::var("WAYLAND_DISPLAY").ok();
     require_display(display.as_deref(), wayland.as_deref())?;
     let manifest = Manifest::embedded()?;
     let engine = Arc::new(Engine::new(layout.clone())?);
+    let icon = load_app_icon()?;
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([720.0, 720.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([720.0, 720.0])
+            .with_icon(icon),
         ..Default::default()
     };
     let cleanup_layout = layout.clone();
@@ -1109,6 +1117,20 @@ mod tests {
     use crate::manifest::Manifest;
     use crate::settings::{load_settings, AppMatch, Tier};
     use std::sync::Arc;
+
+    #[test]
+    fn embedded_llg_icon_uses_crosshair_artwork() {
+        let icon = load_app_icon().unwrap();
+        assert_eq!((icon.width, icon.height), (512, 512));
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * icon.width as usize + x) * 4;
+            &icon.rgba[offset..offset + 4]
+        };
+        assert_eq!(pixel(256, 256), &[255, 255, 255, 255]);
+        assert_eq!(pixel(256, 200), &[0, 0, 0, 255]);
+        assert_eq!(pixel(300, 256), &[0, 0, 0, 255]);
+        assert_eq!(pixel(0, 0), &[0, 0, 0, 0]);
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[test]

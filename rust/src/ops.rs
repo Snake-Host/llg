@@ -132,6 +132,16 @@ fn ensure_component_firewall_rules(layout: &Layout, manifest: &Manifest) -> Resu
     platform::ensure_firewall_allows(&targets)
 }
 
+#[cfg(target_os = "windows")]
+fn configure_wireguard_manager_ui(layout: &Layout) -> Result<(), String> {
+    platform::configure_wireguard_manager_ui(layout)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_wireguard_manager_ui(_layout: &Layout) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn ensure_deps_installed(
     layout: &Layout,
     manifest: &Manifest,
@@ -139,6 +149,7 @@ pub fn ensure_deps_installed(
 ) -> Result<(), String> {
     let names: Vec<&str> = manifest.components.keys().map(String::as_str).collect();
     deps::ensure_installed(layout, manifest, &names, on_event)?;
+    configure_wireguard_manager_ui(layout)?;
     ensure_component_firewall_rules(layout, manifest)
 }
 
@@ -148,6 +159,7 @@ pub fn update_dependencies(
     on_event: &mut dyn FnMut(deps::InstallEvent),
 ) -> Result<Vec<String>, String> {
     let changed = deps::update_installed(layout, manifest, on_event)?;
+    configure_wireguard_manager_ui(layout)?;
     ensure_component_firewall_rules(layout, manifest)?;
     Ok(changed)
 }

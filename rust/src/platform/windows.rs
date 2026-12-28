@@ -110,6 +110,75 @@ pub fn system_info() -> super::SystemInfo {
     }
 }
 
+pub fn configure_wireguard_manager_ui(layout: &Layout) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE,
+        REG_DWORD,
+    };
+
+    let (subkey, value_name, start_value) =
+        super::windows_parse::wireguard_manager_registry_target();
+    let wide = |value: &str| -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let subkey_w = wide(subkey);
+    let value_w = wide(value_name);
+    let mut key = HKEY::default();
+    let open = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey_w.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut key,
+        )
+    };
+    if open.0 == 2 {
+        crate::logging::log_component_line(
+            layout,
+            "wireguard",
+            "WireGuardManager registry key not found; management UI is not registered",
+        );
+        return Ok(());
+    }
+    if open.0 != 0 {
+        let message = format!(
+            "failed to open HKLM\\{subkey} (win32 error {}): cannot disable WireGuard management UI",
+            open.0
+        );
+        crate::logging::log_component_line(layout, "wireguard", &message);
+        return Err(message);
+    }
+    let data = start_value.to_le_bytes();
+    let update = unsafe {
+        RegSetValueExW(
+            key,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            REG_DWORD,
+            Some(&data),
+        )
+    };
+    let _ = unsafe { RegCloseKey(key) };
+    if update.0 != 0 {
+        let message = format!(
+            "failed to set HKLM\\{subkey}\\{value_name}={start_value} (win32 error {})",
+            update.0
+        );
+        crate::logging::log_component_line(layout, "wireguard", &message);
+        return Err(message);
+    }
+    crate::logging::log_component_line(
+        layout,
+        "wireguard",
+        &format!(
+            "set HKLM\\{subkey}\\{value_name}={start_value} (WireGuard management UI disabled)"
+        ),
+    );
+    Ok(())
+}
+
 pub fn process_identity(pid: u32) -> Option<super::ProcessIdentity> {
     super::windows_process::process_identity(pid)
 }

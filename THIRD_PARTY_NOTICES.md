@@ -26,7 +26,8 @@ LLG also links Rust crates under their own permissive licenses (for example
 `egui`/`eframe` and `ureq`/`sha2`/`tar` under MIT OR Apache-2.0, `rfd`, `zip`,
 `serde`, `chrono`, `libc`, `tracing`, `windows`). Their license texts and
 attribution are available in each crate's distribution and in Cargo metadata
-(`cargo metadata`).
+(`cargo metadata`). LLG's application icon is adapted from the eframe/egui
+default icon (MIT OR Apache-2.0), with the center mark replaced by a crosshair.
 
 The GPL-licensed sing-box binary is distributed as an unmodified prebuilt
 executable from the upstream release. Corresponding source for the exact pinned

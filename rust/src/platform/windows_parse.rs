@@ -114,6 +114,10 @@ pub fn validate_lan_ipv4(candidate: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+pub fn wireguard_manager_registry_target() -> (&'static str, &'static str, u32) {
+    (r"SYSTEM\CurrentControlSet\Services\WireGuardManager", "Start", 0)
+}
+
 pub const NET_FW_POLICY2_CLSID_U128: u128 = 0xe2b3c97f_6ae1_41ac_817a_f6f92166d7dd;
 pub const NET_FW_RULE_CLSID_U128: u128 = 0x2c5bc43e_3369_4c33_ab0c_be9469677af4;
 
@@ -373,6 +377,14 @@ mod tests {
             "10.0.26100"
         );
         assert_eq!(format_windows_kernel(10, 0, "", Some(1)), "unknown");
+    }
+
+    #[test]
+    fn wireguard_manager_registry_target_disables_management_ui() {
+        assert_eq!(
+            wireguard_manager_registry_target(),
+            (r"SYSTEM\CurrentControlSet\Services\WireGuardManager", "Start", 0)
+        );
     }
 
     #[test]

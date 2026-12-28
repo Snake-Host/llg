@@ -26,6 +26,8 @@ use wgconfig::parse_wg_config;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    hide_own_console_if_standalone();
     let code = match run_cli() {
         Ok(()) => 0,
         Err(err) => {
@@ -44,6 +46,7 @@ fn hide_own_console_if_standalone() {
     extern "system" {
         fn GetConsoleWindow() -> *mut c_void;
         fn GetConsoleProcessList(process_list: *mut u32, process_count: u32) -> u32;
+        fn FreeConsole() -> i32;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -61,6 +64,7 @@ fn hide_own_console_if_standalone() {
         // launched llg from visible.
         if count == 1 {
             ShowWindow(hwnd, 0);
+            FreeConsole();
         }
     }
 }
@@ -139,7 +143,6 @@ fn run_cli() -> Result<(), String> {
         CliCommand::Gui => {
             #[cfg(target_os = "windows")]
             {
-                hide_own_console_if_standalone();
                 if !win::is_admin() {
                     win::elevate_self("")?;
                     return Ok(());
@@ -574,6 +577,17 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_manifest_detaches_console_for_gui_launches() {
+        let manifest = include_str!("../windows/llg.manifest");
+        assert!(manifest.contains("consoleAllocationPolicy"), "{manifest}");
+        assert!(manifest.contains(">detached</consoleAllocationPolicy>"), "{manifest}");
+        assert!(
+            manifest.contains("http://schemas.microsoft.com/SMI/2024/WindowsSettings"),
+            "{manifest}"
+        );
+    }
 
     #[test]
     fn formats_ipv6_remote_with_brackets() {

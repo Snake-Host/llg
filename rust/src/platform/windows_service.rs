@@ -242,6 +242,7 @@ fn wait_for_running(timeout: Duration) -> Result<bool, String> {
 
 pub fn prepare(layout: &Layout) -> Result<(), String> {
     crate::logging::log_component_line(layout, "wireguard", "preparing llg-wg tunnel");
+    super::configure_wireguard_manager_ui(layout)?;
     let source = layout.wireguard_conf();
     if !source.is_file() {
         return Err(format!(
