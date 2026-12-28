@@ -26,7 +26,7 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
 2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**.
 3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start LLG**. Use **Stop LLG** in the LLG window (or close the window) to stop.
-4. If the tunnel cannot open, grant network capability to the installed `sing-box` binary as described in [Linux client](docs/linux-client.md); LLG never elevates itself.
+4. If the tunnel cannot open, LLG checks the required `CAP_NET_ADMIN` capability and requests privilege escalation (pkexec) to grant it to the installed `sing-box` binary; see [Linux client](docs/linux-client.md).
 
 Step-by-step: [Quick Start guide](docs/quick-start.md) · Details: [Linux client guide](docs/linux-client.md).
 
@@ -64,7 +64,7 @@ Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 
 ## Requirements
 
-- **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage TUN/WireGuard interfaces at runtime (for example `CAP_NET_ADMIN` on the installed `sing-box` binary). No root needed for setup; LLG never elevates itself.
+- **Linux:** x86_64 Linux with a graphical session (or use the CLI in a headless session), internet access on first run to download dependencies, and permission to manage TUN/WireGuard interfaces at runtime (`CAP_NET_ADMIN` on the installed `sing-box` binary). No root is needed for setup; when the capability is missing, LLG requests privilege escalation via pkexec to apply it.
 - **Windows:** Windows 10/11, an Administrator account (LLG requests UAC elevation for GUI/`run`/`setup`/`stop`; WireGuard for Windows is installed automatically when missing), internet on first run for downloads/installer.
 - **Server:** a VPS running the [LLG server stack](https://github.com/Snake-Host/llg-server) (wg-easy + UDPspeeder) or your own compatible server.
 - **Client config:** your own `wireguard.conf` with private key, address, peer public key, and endpoint.

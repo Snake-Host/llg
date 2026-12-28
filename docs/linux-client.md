@@ -1,6 +1,6 @@
 # Linux Client Guide
 
-LLG on Linux is a small native graphical app (with a CLI fallback) that manages everything itself: it downloads and verifies UDPspeeder (`speederv2`) and `sing-box`, imports your `wireguard.conf`, generates a `sing-box` TUN config, and supervises both processes while the connection is active. No profile database or external scripting runtime is used. Setup does **not** need root, and LLG never elevates itself.
+LLG on Linux is a small native graphical app (with a CLI fallback) that manages everything itself: it downloads and verifies UDPspeeder (`speederv2`) and `sing-box`, imports your `wireguard.conf`, generates a `sing-box` TUN config, and supervises both processes while the connection is active. No profile database or external scripting runtime is used. Setup does **not** need root; when `sing-box` is missing `CAP_NET_ADMIN`, LLG requests privilege escalation via pkexec to apply it.
 
 ## First-time setup
 
@@ -85,14 +85,15 @@ llg diagnostics export [PATH]  # writes a redacted diagnostics zip
 
 ## Permissions and system requirements
 
-- Setup is per-user and needs no root. LLG never calls `sudo` or elevates itself.
-- `sing-box` TUN mode needs `CAP_NET_ADMIN` and a TUN device (`/dev/net/tun`). LLG checks the TUN device and current process capabilities and shows guidance in the window and `llg status`. If capabilities are missing, LLG prints the exact current installed `sing-box` path and a remediation such as:
+- Setup is per-user and needs no root by default. When `CAP_NET_ADMIN` is missing, LLG requests privilege escalation via `pkexec` solely to run `setcap` on the installed `sing-box` binary; it does not call `sudo` or run arbitrary shell commands.
+- `sing-box` TUN mode needs `CAP_NET_ADMIN` and a TUN device (`/dev/net/tun`). LLG checks the TUN device, the current process, and the installed `sing-box` binary's file capability. When `CAP_NET_ADMIN` is missing, LLG runs `pkexec setcap cap_net_admin=ep <installed path>` to ask for privilege escalation and applies the permission automatically, both when starting LLG and after installing/updating dependencies.
+- If the privilege prompt is cancelled or `pkexec`/`setcap` is unavailable, LLG shows the exact current installed `sing-box` path and the manual fallback:
   ```bash
-  sudo setcap cap_net_admin+ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
+  sudo setcap cap_net_admin=ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
   ```
-  (or run LLG as root). The versioned path changes after dependency updates, so run `status`/re-check after updates instead of assuming an earlier grant survives. On distributions that split `setcap` into a package, install `libcap2-bin`/`libcap` or use your distro's equivalent.
+  The versioned path changes after dependency updates, but LLG checks and offers to apply the capability again automatically for the new binary. On distributions that split `setcap` into a package, install `libcap2-bin`/`libcap` or use your distro's equivalent.
 - If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module on your system.
-- LLG does not call package managers or shell commands.
+- LLG does not call package managers or arbitrary shell commands; the only privilege escalation it requests is `pkexec` running `setcap` on the installed `sing-box` binary.
 
 ## Stopping and uninstalling
 

@@ -36,11 +36,13 @@ Run `llg` from a terminal in your desktop session and read the error. Make sure 
 - "Check for updates" fetches the remote `runtime` release manifest over HTTPS; offline it reports that it could not check while **Set up LLG** uses the manifest built into the app.
 
 **Start fails / TUN or permission errors (`CAP_NET_ADMIN`)**
-LLG never runs `sudo` or elevates itself. `sing-box` TUN mode needs a TUN device (`/dev/net/tun`) and permission to manage network interfaces. The window and `llg status` show guidance with the exact current installed `sing-box` path, for example:
+LLG checks the TUN device (`/dev/net/tun`), the current process, and the installed `sing-box` binary for the required `CAP_NET_ADMIN` capability. When it is missing, LLG requests privilege escalation via `pkexec` to run `setcap cap_net_admin=ep` on the exact versioned binary; accept the prompt to continue. LLG also performs this check automatically after installing or updating dependencies.
+
+If the prompt is cancelled or `pkexec`/`setcap` is unavailable, LLG shows the manual fallback with the current installed `sing-box` path:
 ```bash
-sudo setcap cap_net_admin+ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
+sudo setcap cap_net_admin=ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
 ```
-(or run LLG as root). Dependency updates change the versioned path, so re-check after updates. If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module. If `setcap` is not installed, install your distro's `libcap`/`libcap2-bin` package or equivalent.
+If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module. If `setcap` is not installed, install your distro's `libcap`/`libcap2-bin` package or equivalent.
 
 **"LLG is running. Stop LLG before changing settings." / controls disabled**
 Importing a config, resetting, changing tiers, or adding/removing applications requires LLG to be stopped. Click **Stop LLG** (or press Ctrl+C in `llg run`), then try again.

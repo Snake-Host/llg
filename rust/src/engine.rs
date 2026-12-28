@@ -65,6 +65,7 @@ pub(crate) trait EngineBackend: Send + Sync {
         args: &[String],
         cwd: &Path,
     ) -> Result<Child, String>;
+    fn ensure_permissions(&self, layout: &Layout) -> Result<(), String>;
     fn prepare_tunnel(&self, layout: &Layout) -> Result<(), String>;
     fn ensure_firewall(&self, rules: &[(String, PathBuf)]) -> Result<(), String>;
     fn spawn_singbox(&self, exe: &Path, config: &Path) -> Result<Child, String>;
@@ -123,6 +124,10 @@ impl EngineBackend for SystemBackend {
         configure_command(&mut cmd);
         cmd.spawn()
             .map_err(|err| format!("failed to start speederv2: {err}"))
+    }
+
+    fn ensure_permissions(&self, layout: &Layout) -> Result<(), String> {
+        platform::ensure_runtime_permissions(layout)
     }
 
     fn prepare_tunnel(&self, layout: &Layout) -> Result<(), String> {
@@ -447,6 +452,9 @@ impl Engine {
             })?;
             let (settings, wg) = (settings, wg);
             let components = self.backend.components(&self.layout, manifest)?;
+            stage("permissions", &mut stages, || {
+                self.backend.ensure_permissions(&self.layout)
+            })?;
             let routing = if cfg!(windows) {
                 RoutingPlatform::WindowsKernel
             } else {
@@ -864,6 +872,7 @@ mod tests {
 
     struct FakeBackend {
         calls: Arc<Mutex<Vec<String>>>,
+        fail_permissions: bool,
         fail_singbox: bool,
         exit_singbox_immediately: bool,
         fail_tunnel: bool,
@@ -873,6 +882,7 @@ mod tests {
         fn new(calls: Arc<Mutex<Vec<String>>>) -> Self {
             Self {
                 calls,
+                fail_permissions: false,
                 fail_singbox: false,
                 exit_singbox_immediately: false,
                 fail_tunnel: false,
@@ -881,6 +891,7 @@ mod tests {
         fn failing(calls: Arc<Mutex<Vec<String>>>) -> Self {
             Self {
                 calls,
+                fail_permissions: false,
                 fail_singbox: true,
                 exit_singbox_immediately: false,
                 fail_tunnel: false,
@@ -889,14 +900,25 @@ mod tests {
         fn exiting_singbox(calls: Arc<Mutex<Vec<String>>>) -> Self {
             Self {
                 calls,
+                fail_permissions: false,
                 fail_singbox: false,
                 exit_singbox_immediately: true,
+                fail_tunnel: false,
+            }
+        }
+        fn failing_permissions(calls: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                calls,
+                fail_permissions: true,
+                fail_singbox: false,
+                exit_singbox_immediately: false,
                 fail_tunnel: false,
             }
         }
         fn failing_tunnel(calls: Arc<Mutex<Vec<String>>>) -> Self {
             Self {
                 calls,
+                fail_permissions: false,
                 fail_singbox: false,
                 exit_singbox_immediately: false,
                 fail_tunnel: true,
@@ -928,6 +950,14 @@ mod tests {
                 sing_box: std::path::PathBuf::from("fake-sing-box"),
                 speederv2: std::path::PathBuf::from("fake-speederv2"),
             })
+        }
+        fn ensure_permissions(&self, _layout: &crate::assets::Layout) -> Result<(), String> {
+            self.record("ensure_permissions");
+            if self.fail_permissions {
+                Err("fake permission escalation failure".to_string())
+            } else {
+                Ok(())
+            }
         }
         fn check_singbox(&self, _exe: &Path, _config: &Path) -> Result<(), String> {
             self.record("check_singbox");
@@ -985,6 +1015,7 @@ mod tests {
         let report = engine.start(&Manifest::embedded().unwrap()).unwrap();
         let recorded = calls.lock().unwrap().clone();
         let pos = |prefix: &str| recorded.iter().position(|c| c.starts_with(prefix)).unwrap();
+        assert!(pos("ensure_permissions") < pos("check_singbox"));
         assert!(pos("check_singbox") < pos("firewall"));
         assert!(pos("firewall") < pos("spawn_speederv2"));
         assert!(pos("spawn_speederv2") < pos("prepare_tunnel"));
@@ -995,7 +1026,7 @@ mod tests {
         assert!(layout.platform_dir.join("sing-box.json").is_file());
         assert_eq!(report.tier, Tier { client: 3, server: 5 });
         assert_eq!(report.apps, 2);
-        for stage in ["load", "sing-box check", "firewall", "speederv2", "tunnel", "sing-box"] {
+        for stage in ["load", "permissions", "sing-box check", "firewall", "speederv2", "tunnel", "sing-box"] {
             assert!(report.stages.iter().any(|s| s.stage == stage), "missing stage {stage}: {:?}", report.stages);
         }
         assert!(report.stages.iter().all(|s| s.ok));
@@ -1019,6 +1050,26 @@ mod tests {
             .rsplit_once("pid=")
             .and_then(|(_, pid)| pid.parse().ok())
             .unwrap()
+    }
+
+    #[test]
+    fn permission_escalation_failure_prevents_start() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine = Engine::with_backend(
+            layout.clone(),
+            Arc::new(FakeBackend::failing_permissions(calls.clone())),
+        )
+        .unwrap();
+        let err = engine.start(&Manifest::embedded().unwrap()).unwrap_err();
+        assert!(err.contains("fake permission escalation failure"), "{err}");
+        let recorded = calls.lock().unwrap().clone();
+        assert!(recorded.iter().any(|call| call == "ensure_permissions"), "{recorded:?}");
+        assert!(!recorded.iter().any(|call| call.starts_with("spawn_speederv2")), "{recorded:?}");
+        assert!(!recorded.iter().any(|call| call == "spawn_singbox"), "{recorded:?}");
+        assert!(!engine.is_running());
+        assert!(!runtime_path(&layout).exists());
     }
 
     #[test]

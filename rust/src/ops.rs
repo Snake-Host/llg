@@ -137,6 +137,17 @@ fn configure_wireguard_manager_ui(_layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
+fn try_apply_runtime_permissions(layout: &Layout) {
+    if let Err(err) = platform::ensure_runtime_permissions(layout) {
+        let safe = crate::logging::redact_text(&err, &[], layout);
+        crate::logging::log_component_line(
+            layout,
+            "llg",
+            &format!("runtime permission escalation not applied: {safe}"),
+        );
+    }
+}
+
 pub fn ensure_deps_installed(
     layout: &Layout,
     manifest: &Manifest,
@@ -144,6 +155,7 @@ pub fn ensure_deps_installed(
 ) -> Result<(), String> {
     let names: Vec<&str> = manifest.components.keys().map(String::as_str).collect();
     deps::ensure_installed(layout, manifest, &names, on_event)?;
+    try_apply_runtime_permissions(layout);
     configure_wireguard_manager_ui(layout)?;
     ensure_component_firewall_rules(layout, manifest)
 }
@@ -154,6 +166,7 @@ pub fn update_dependencies(
     on_event: &mut dyn FnMut(deps::InstallEvent),
 ) -> Result<Vec<String>, String> {
     let changed = deps::update_installed(layout, manifest, on_event)?;
+    try_apply_runtime_permissions(layout);
     configure_wireguard_manager_ui(layout)?;
     ensure_component_firewall_rules(layout, manifest)?;
     Ok(changed)

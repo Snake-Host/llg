@@ -274,13 +274,13 @@ fn prereq_guidance_from(tun_exists: bool, has_cap: bool, sing_box_hint: &str) ->
         );
     }
     if !has_cap {
+        let hint = if sing_box_hint.is_empty() {
+            "the installed sing-box binary"
+        } else {
+            sing_box_hint
+        };
         messages.push(format!(
-            "TUN/WireGuard mode may need network permissions (CAP_NET_ADMIN). LLG does not elevate itself; if sing-box cannot open the tunnel, grant the permission for {} (for example with `sudo setcap cap_net_admin+ep <path>`) or run as root.",
-            if sing_box_hint.is_empty() {
-                "the installed sing-box binary"
-            } else {
-                sing_box_hint
-            }
+            "TUN/WireGuard mode needs network permission (CAP_NET_ADMIN) on {hint}. LLG requests privilege escalation (pkexec) to apply missing permissions when you start LLG or install/update dependencies; if that is unavailable, run `sudo setcap cap_net_admin=ep {hint}`."
         ));
     }
     messages
@@ -351,6 +351,119 @@ fn self_has_cap_net_admin() -> bool {
         .unwrap_or(false)
 }
 
+fn executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    for dir in ["/usr/bin", "/usr/sbin", "/bin", "/sbin"] {
+        let candidate = Path::new(dir).join(name);
+        if executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn pkexec_setcap_args(setcap: &Path, target: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        setcap.as_os_str().to_os_string(),
+        std::ffi::OsString::from("cap_net_admin=ep"),
+        target.as_os_str().to_os_string(),
+    ]
+}
+
+fn request_cap_net_admin(target: &Path) -> Result<(), String> {
+    let manual = format!(
+        "sudo setcap cap_net_admin=ep {}",
+        shell_quote(&target.to_string_lossy())
+    );
+    let Some(pkexec) = find_program("pkexec") else {
+        return Err(format!(
+            "{} is missing CAP_NET_ADMIN, and pkexec is not available to request privilege escalation. Run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    };
+    let Some(setcap) = find_program("setcap") else {
+        return Err(format!(
+            "{} is missing CAP_NET_ADMIN, but the setcap utility was not found. Install libcap and run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    };
+    let output = Command::new(&pkexec)
+        .args(pkexec_setcap_args(&setcap, target))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| {
+            format!(
+                "failed to start privilege escalation (pkexec) to grant CAP_NET_ADMIN to {}: {err}. Run `{manual}` manually, then retry.",
+                target.display()
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("exit status {}", output.status)
+        };
+        return Err(format!(
+            "privilege escalation to grant CAP_NET_ADMIN to {} was cancelled or failed ({detail}). Run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    }
+    if !file_has_cap_net_admin(target) {
+        return Err(format!(
+            "privilege escalation completed, but {} still lacks CAP_NET_ADMIN. Run `{manual}` manually, then retry.",
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
+pub fn ensure_runtime_permissions(layout: &Layout) -> Result<(), String> {
+    if !Path::new("/dev/net/tun").exists() {
+        return Err(
+            "TUN device (/dev/net/tun) was not found. Enable TUN support or load the tun module on your system."
+                .to_string(),
+        );
+    }
+    if self_has_cap_net_admin() {
+        return Ok(());
+    }
+    let Some(target) = singbox_resolved_path(layout).filter(|path| path.is_file()) else {
+        return Ok(());
+    };
+    if file_has_cap_net_admin(&target) {
+        return Ok(());
+    }
+    request_cap_net_admin(&target)
+}
+
 pub fn prerequisite_guidance(layout: &Layout) -> Vec<String> {
     let tun_exists = Path::new("/dev/net/tun").exists();
     let path = singbox_resolved_path(layout);
@@ -399,7 +512,7 @@ mod tests {
     use super::*;
     use crate::platform::RunningProcess;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use tempfile::TempDir;
 
     #[test]
@@ -445,7 +558,26 @@ mod tests {
             .iter()
             .any(|m| m.contains("CAP_NET_ADMIN") && m.contains("/opt/sing-box")));
         assert!(no_cap.iter().all(|m| !m.contains("sudo llg")));
+        assert!(no_cap
+            .iter()
+            .any(|m| m.contains("privilege escalation") && m.contains("CAP_NET_ADMIN")));
         assert!(prereq_guidance_from(true, true, "").is_empty());
+    }
+
+    #[test]
+    fn pkexec_setcap_command_uses_net_admin_on_exact_binary() {
+        let args = pkexec_setcap_args(
+            Path::new("/usr/bin/setcap"),
+            Path::new("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box"),
+        );
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], std::ffi::OsString::from("/usr/bin/setcap"));
+        assert_eq!(args[1], std::ffi::OsString::from("cap_net_admin=ep"));
+        assert_eq!(
+            args[2],
+            std::ffi::OsString::from("/home/u/.local/share/llg/deps/sing-box/1.14.11/sing-box")
+        );
+        assert_eq!(shell_quote("/tmp/a b'c"), "'/tmp/a b'\\''c'");
     }
 
     #[test]
