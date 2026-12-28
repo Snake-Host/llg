@@ -15,7 +15,7 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 - Lets you tune upload (`C0..C7`) and download (`T0..T7`) FEC independently from the GUI — **Start LLG** starts the selected tier and **Stop LLG** stops everything cleanly.
 - Add or remove routed apps from the GUI (running-process picker or browse for executable) on Linux and Windows, matched by **Program name** or **Exact path**.
 - Runs from one downloadable binary. The client downloads and verifies portable `speederv2` and `sing-box` into LLG's own folder; Windows also installs WireGuard for Windows and scoped firewall rules automatically. No profile database or external scripting runtime is needed.
-- Writes local, redacted rolling logs and lets you export a diagnostics zip with **Export diagnostics...** or `llg diagnostics export`. Nothing is uploaded automatically.
+- Writes local, redacted per-component rolling logs (`llg.log`, `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows) and lets you export a diagnostics zip containing `system-report.json` with **Export diagnostics...** or `llg diagnostics export`. Nothing is uploaded automatically.
 
 ## Quick start
 

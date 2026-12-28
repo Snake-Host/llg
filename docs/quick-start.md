@@ -68,8 +68,8 @@ Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload
 
 ## Logs and diagnostics
 
-- Logs live under `%LOCALAPPDATA%\LLG\logs` on Windows or `$LLG_HOME/logs` on Linux (default `~/.local/share/llg/logs`).
-- Use **Open logs** to open the log folder and **Export diagnostics...** to save a zip containing component/version metadata, redacted logs, and optional runtime state.
+- Logs live under `%LOCALAPPDATA%\LLG\logs` on Windows or `$LLG_HOME/logs` on Linux (default `~/.local/share/llg/logs`) and are split per component: `llg.log`, `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows.
+- Use **Open logs** to open the log folder and **Export diagnostics...** to save a zip containing `system-report.json` (LLG version, OS/distro/version/build, kernel version, dependency status, tier, and app summary), redacted component logs, and optional runtime state.
 - CLI: `llg diagnostics export [PATH]`.
 - Diagnostics stay local and are never uploaded automatically. Review the zip before sharing it; see [Security](security.md).
 

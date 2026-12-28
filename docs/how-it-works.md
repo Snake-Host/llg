@@ -85,7 +85,7 @@ The tradeoff is bandwidth: higher tiers multiply traffic. That is why LLG defaul
 
 ## Logs and diagnostics
 
-LLG writes local JSON-line rolling logs under `<LLG_HOME>/logs` (up to 5 files × 5 MB). Logs redact WireGuard keys, config contents, tokens, full user-home paths, and endpoint/VPS/LAN IPs. **Open logs** opens the folder; **Export diagnostics...** or `llg diagnostics export` writes a local zip with redacted metadata, logs, and optional runtime state. Nothing is uploaded automatically. See [Security](security.md).
+LLG writes local JSON-line rolling logs under `<LLG_HOME>/logs`, split by component: `llg.log` (LLG GUI/CLI/supervisor), `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows (Linux WireGuard runs inside `sing-box`). Each file rotates independently (up to 5 files × 5 MB). Logs redact WireGuard keys, config contents, tokens, full user-home paths, and endpoint/VPS/LAN IPs. **Open logs** opens the folder; **Export diagnostics...** or `llg diagnostics export` writes a local zip with `system-report.json` (OS/distro/version/build and kernel version), redacted component logs, and optional runtime state. Nothing is uploaded automatically. See [Security](security.md).
 
 ## The server side
 

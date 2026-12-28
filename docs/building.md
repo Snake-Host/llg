@@ -31,7 +31,7 @@ cargo xwin check --tests --locked --target x86_64-pc-windows-msvc
 cargo xwin build --release --locked --target x86_64-pc-windows-msvc
 ```
 
-The test suite covers manifest validation, SHA-256 verification, archive extraction safety (path traversal/symlinks, single-root stripping), dependency install/rollback/state, WireGuard parsing/rendering, deterministic `sing-box` config generation, settings validation/atomic save, tier mapping, redacted rolling logs, diagnostics export contents, native process/network helper parsing, engine start ordering/rollback/stop/identity-safe external stop, Windows tunnel service/firewall helpers, and GUI/CLI actions.
+The test suite covers manifest validation, SHA-256 verification, archive extraction safety (path traversal/symlinks, single-root stripping), dependency install/rollback/state, WireGuard parsing/rendering, deterministic `sing-box` config generation, settings validation/atomic save, tier mapping, redacted per-component rolling logs and rotation, OS/kernel system-info parsing, `system-report.json` diagnostics contents, native process/network helper parsing, engine start ordering/rollback/stop/identity-safe external stop, Windows tunnel service/firewall helpers, and GUI/CLI actions.
 
 The client tree is Rust-only: legacy profile databases, external scripting helpers, and old payload assets have been removed. Embedded-manifest tests in `cargo test` also assert that only the current runtime components are present.
 

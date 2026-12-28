@@ -17,10 +17,16 @@ pub struct AppSummary {
     pub value: String,
 }
 
+pub const SYSTEM_REPORT_FILE: &str = "system-report.json";
+
 #[derive(Clone, Debug, Serialize)]
 pub struct DiagnosticsSummary {
     pub version: String,
     pub os: String,
+    pub os_distro: String,
+    pub os_version: String,
+    pub os_build: String,
+    pub kernel_version: String,
     pub arch: String,
     pub deps: BTreeMap<String, String>,
     pub tier: Tier,
@@ -93,10 +99,15 @@ pub fn export_diagnostics(
             },
         })
         .collect();
+    let system = crate::platform::system_info();
     let summary = DiagnosticsSummary {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
+        os: system.os,
+        os_distro: system.distro,
+        os_version: system.version,
+        os_build: system.build,
+        kernel_version: system.kernel_version,
+        arch: system.arch,
         deps: deps_summary,
         tier: settings.tier,
         apps,
@@ -109,10 +120,10 @@ pub fn export_diagnostics(
         .map_err(|err| format!("failed to create {}: {}", destination.display(), err))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    zip.start_file("diagnostics.json", options)
-        .map_err(|err| format!("failed to write diagnostics.json: {err}"))?;
+    zip.start_file(SYSTEM_REPORT_FILE, options)
+        .map_err(|err| format!("failed to write {SYSTEM_REPORT_FILE}: {err}"))?;
     zip.write_all(summary_text.as_bytes())
-        .map_err(|err| format!("failed to write diagnostics.json: {err}"))?;
+        .map_err(|err| format!("failed to write {SYSTEM_REPORT_FILE}: {err}"))?;
 
     let log_root = logging::log_dir(layout);
     if log_root.is_dir() {
@@ -201,7 +212,7 @@ mod tests {
         let mut archive = zip::ZipArchive::new(file).unwrap();
         let mut diagnostics_text = String::new();
         archive
-            .by_name("diagnostics.json")
+            .by_name("system-report.json")
             .unwrap()
             .read_to_string(&mut diagnostics_text)
             .unwrap();
@@ -209,6 +220,13 @@ mod tests {
         assert!(summary["version"].as_str().unwrap().contains(env!("CARGO_PKG_VERSION")));
         assert_eq!(summary["os"], std::env::consts::OS);
         assert_eq!(summary["arch"], std::env::consts::ARCH);
+        for field in ["os_distro", "os_version", "os_build", "kernel_version"] {
+            assert!(
+                summary[field].as_str().is_some_and(|value| !value.is_empty()),
+                "missing/empty {field}: {summary}"
+            );
+        }
+        assert!(archive.by_name("diagnostics.json").is_err());
         assert!(summary["deps"].get("sing-box").is_some());
         assert_eq!(summary["tier"]["client"], 0);
         assert_eq!(summary["tier"]["server"], 1);
@@ -259,7 +277,7 @@ mod tests {
         let mut archive = zip::ZipArchive::new(file).unwrap();
         let mut diagnostics_text = String::new();
         archive
-            .by_name("diagnostics.json")
+            .by_name("system-report.json")
             .unwrap()
             .read_to_string(&mut diagnostics_text)
             .unwrap();
@@ -296,6 +314,40 @@ mod tests {
         assert!(!log_text.contains("Alice"), "{log_text}");
         assert!(!log_text.to_ascii_lowercase().contains("users"), "{log_text}");
         assert!(log_text.contains("<LLG_HOME>"), "{log_text}");
+    }
+
+    #[test]
+    fn export_includes_component_logs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let log_dir = crate::logging::log_dir(&layout);
+        fs::create_dir_all(&log_dir).unwrap();
+        let home = layout.home.to_string_lossy().to_string();
+        crate::logging::register_redaction_secrets(&["component-secret".to_string()]);
+        for name in ["llg.log", "sing-box.log", "speederv2.log", "wireguard.log"] {
+            fs::write(
+                log_dir.join(name),
+                format!("{name} component-secret {home}/x vps=203.0.113.10\n"),
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::embedded().unwrap();
+        let path = export_diagnostics(&layout, &manifest, &default_settings(), None).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("system-report.json").is_ok());
+        assert!(archive.by_name("diagnostics.json").is_err());
+        for name in ["llg.log", "sing-box.log", "speederv2.log", "wireguard.log"] {
+            let mut text = String::new();
+            archive
+                .by_name(&format!("logs/{name}"))
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert!(!text.contains("component-secret"), "{name}: {text}");
+            assert!(!text.contains(&home), "{name}: {text}");
+            assert!(!text.contains("203.0.113.10"), "{name}: {text}");
+        }
     }
 
     #[test]

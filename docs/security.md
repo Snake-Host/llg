@@ -32,9 +32,9 @@ LLG displays only the config address, endpoint, and VPS address in the GUI/statu
 ## Logs and diagnostics
 
 Logging is local-only and privacy-safe:
-- Rolling JSON-line logs under `<LLG_HOME>/logs` (`llg.log` plus `llg.1.log` … `llg.4.log`, up to 5 files × 5 MB on each platform).
+- Rolling JSON-line logs under `<LLG_HOME>/logs` split per component: `llg.log`, `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows. Each file rotates independently (active `.log` plus `.1.log` … `.4.log`, up to 5 files × 5 MB per component).
 - Before file write, LLG redacts registered WireGuard keys (private, preshared, public), config contents/tokens if captured in child output, full paths under the user's home directory (masked as `<HOME>`/`<LLG_HOME>`), and endpoint/VPS/LAN IP addresses.
-- The diagnostics export (`llg diagnostics export [PATH]` or **Export diagnostics...**) writes a zip with redacted metadata (`diagnostics.json`), redacted logs (`logs/*`), and optional redacted `runtime.json`.
+- The diagnostics export (`llg diagnostics export [PATH]` or **Export diagnostics...**) writes a zip with `system-report.json` (LLG version, OS/distro/version/build, kernel version, dependency status, tier, and app summary), redacted per-component logs (`logs/*`), and optional redacted `runtime.json`.
 - LLG never uploads logs or diagnostics automatically. Exports are created only when you choose the action and stay on your machine.
 - LLG does not log raw `wireguard.conf` contents. WireGuard child output is captured as redacted log lines.
 

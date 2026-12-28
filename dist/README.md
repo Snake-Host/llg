@@ -48,13 +48,13 @@ Start with **C0-S1** (default), or **C0-S0** for the lightest setting. Upload an
 
 ## Logs and diagnostics
 
-LLG writes local, redacted, rolling logs under `%LOCALAPPDATA%\LLG\logs` (Windows) or `$LLG_HOME/logs` (Linux default `~/.local/share/llg/logs`). Use **Open logs** or **Export diagnostics...** in the LLG window, or run:
+LLG writes local, redacted per-component rolling logs under `%LOCALAPPDATA%\LLG\logs` (Windows) or `$LLG_HOME/logs` (Linux default `~/.local/share/llg/logs`): `llg.log`, `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows. Use **Open logs** or **Export diagnostics...** in the LLG window, or run:
 
 ```text
 llg diagnostics export [PATH]
 ```
 
-Diagnostics stay local and are never uploaded automatically; review the zip before sharing it.
+Each diagnostics zip includes `system-report.json` (LLG version, OS/distro/version/build, kernel version, dependency status, tier, and routed-app summary) plus redacted `logs/*.log` from all components. Diagnostics stay local and are never uploaded automatically; review the zip before sharing it.
 
 ## If something does not work
 

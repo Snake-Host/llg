@@ -9,9 +9,9 @@ Open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If the `ip=` 
 LLG initializes logging before any setup or engine work so startup failures are captured.
 
 - **Location:** `%LOCALAPPDATA%\LLG\logs` on Windows, or `$LLG_HOME/logs` on Linux (default `~/.local/share/llg/logs`).
-- **Files:** `llg.log` plus rotated `llg.1.log` … `llg.4.log` (up to 5 files × 5 MB), JSON lines.
+- **Files:** per-component JSON lines: `llg.log` (LLG GUI/CLI/supervisor), `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows (Linux WireGuard is in `sing-box.log`). Each rotates independently (active `.log` plus `.1.log` … `.4.log`, up to 5 files × 5 MB per component).
 - **Redaction:** keys, config contents, tokens, full user-home paths, and endpoint/VPS/LAN IPs are omitted or masked before writing.
-- **Export:** in the LLG window click **Export diagnostics...** or **Open logs**; on the CLI run `llg diagnostics export [PATH]`. The zip contains `diagnostics.json` (version, OS/arch, dependency status, tier, app match summary), redacted `logs/*.log`, and optional redacted `runtime.json`. Nothing is uploaded automatically.
+- **Export:** in the LLG window click **Export diagnostics...** or **Open logs**; on the CLI run `llg diagnostics export [PATH]`. The zip contains `system-report.json` (LLG version, OS/distro/version/build, kernel version, architecture, dependency status, tier, app match summary), redacted per-component `logs/*.log`, and optional redacted `runtime.json`. Nothing is uploaded automatically.
 - **Log level:** set `LLG_LOG=error|warn|info|debug|trace` before launching.
 - **Start timings:** each start stage (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`) is logged with `duration_ms` and printed by `llg run`.
 - **Unexpected component exit:** if `sing-box` or `speederv2` exits while `llg run` is supervising, LLG stops the remaining components, cleans up the tunnel/runtime, and exits non-zero with the component name and log path.
@@ -51,7 +51,7 @@ Importing a config, resetting, changing tiers, or adding/removing applications r
 **Start fails with a missing config/dependency or exits immediately**
 - Make sure **Set up LLG** completed and `client/config/wireguard.conf` is present (use **Import wireguard.conf...**).
 - Run `llg status` to check dependency readiness, config presence, tier/apps, and runtime state.
-- Check the error text (it includes the log folder) and `logs/llg.log`.
+- Check the error text (it includes the log folder) and the relevant file under `logs/` (`llg.log` for LLG orchestration, plus `sing-box.log`/`speederv2.log`).
 
 **Import fails with "WireGuard config is missing required field(s): ..."**
 The config must include `[Interface]` `PrivateKey`, `Address`, and `[Peer]` `PublicKey` and `Endpoint`. Export a fresh standard WireGuard client config and try again. Your previous config and settings are not changed.

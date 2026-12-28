@@ -26,7 +26,7 @@ By default LLG uses `~/.local/share/llg` (or `$XDG_DATA_HOME/llg` if set). Set `
 - `client/config/llg-runtime.json` — supervisor/child process identities while running
 - `client/config/llg.lock` — single-instance lock for this `LLG_HOME`
 - `client/linux/sing-box.json` — generated routing/TUN config (mode `0600`; contains your WireGuard private key)
-- `logs/llg.log` plus rotated `logs/llg.1.log` … `logs/llg.4.log` — local JSON-line logs
+- `logs/llg.log`, `logs/sing-box.log`, `logs/speederv2.log` (each plus rotated `.1.log` … `.4.log`) — local per-component JSON-line logs; Linux WireGuard endpoint output is in `sing-box.log`
 - `wireguard.conf` next to the `llg-linux-x86_64` executable — on import LLG also keeps a copy here (best-effort, mode `0600`) when the selected source file is elsewhere
 
 Legacy routing-profile databases and files from older client builds are ignored; LLG has no migration path and does not read them. You can delete old files manually if you no longer need them.

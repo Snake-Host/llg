@@ -53,7 +53,7 @@ By default LLG uses `%LOCALAPPDATA%\LLG`. Set `LLG_HOME` to override it.
 - `client\config\llg.lock` — single-instance lock for this `LLG_HOME`
 - `client\windows\sing-box.json` — generated routing/TUN config
 - `client\windows\llg-wg.conf` — generated kernel WireGuard config for the `llg-wg` service
-- `logs\llg.log` plus rotated `logs\llg.1.log` … `logs\llg.4.log` — local JSON-line logs
+- `logs\llg.log`, `logs\sing-box.log`, `logs\speederv2.log`, `logs\wireguard.log` (each plus rotated `.1.log` … `.4.log`) — local per-component JSON-line logs
 - `wireguard.conf` next to `llg-windows-x86_64.exe` — also kept as a sidecar copy on import (best-effort)
 - WireGuard for Windows itself is installed system-wide at `C:\Program Files\WireGuard\wireguard.exe` (official MSI)
 

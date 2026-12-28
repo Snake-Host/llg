@@ -399,7 +399,10 @@ fn mask_ipv6(input: &str) -> String {
             }
         }
         if is_ipv6_token_char(bytes[index])
-            && (index == 0 || !is_ipv6_token_char(bytes[index - 1]))
+            && (index == 0
+                || (!is_ipv6_token_char(bytes[index - 1])
+                    && !bytes[index - 1].is_ascii_alphanumeric()
+                    && bytes[index - 1] != b'_'))
         {
             let start = index;
             while index < bytes.len() && is_ipv6_token_char(bytes[index]) {
@@ -676,6 +679,17 @@ mod tests {
             assert!(!redacted.contains(forbidden), "leaked {forbidden}: {redacted}");
         }
         assert!(redacted.contains("sing-box=1.14.11"));
+    }
+
+    #[test]
+    fn redact_preserves_rust_target_json_paths() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let text = r#"{"target":"llg::component","message":"llg::engine std::thread"}"#;
+        let redacted = redact_text(text, &[], &layout);
+        assert!(redacted.contains("llg::component"), "{redacted}");
+        assert!(redacted.contains("llg::engine"), "{redacted}");
+        assert!(redacted.contains("std::thread"), "{redacted}");
     }
 
     #[test]
