@@ -8,7 +8,7 @@ use crate::logging;
 use crate::manifest::{self, Manifest};
 use crate::ops;
 use crate::platform;
-use crate::settings::{self, AppMatch, RoutedApp, Settings, Tier};
+use crate::settings::{self, AppliedConfig, AppMatch, RoutedApp, Settings, Tier};
 use crate::traffic::{TrafficSnapshot, TrafficStatus};
 use crate::wgconfig::WgConfig;
 use eframe::egui;
@@ -52,6 +52,8 @@ pub enum Action {
     UpdateDependencies,
     StartEngine,
     StopEngine,
+    RestartEngine,
+    RevertConfig,
     ImportConfig(PathBuf),
     ResetToDefaults,
     AddApp {
@@ -79,6 +81,8 @@ pub enum ActionOutcome {
     DepsUpdated(Vec<String>),
     EngineStarted(Vec<StageTiming>),
     EngineStopped,
+    EngineRestarted(Vec<StageTiming>),
+    ConfigReverted,
     ConfigImported,
     ResetDone,
     AppAdded,
@@ -93,6 +97,20 @@ fn ensure_not_running(engine: &Engine) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn revert_settings_to_applied(layout: &Layout, applied: &AppliedConfig) -> Result<(), String> {
+    let mut current = settings::load_settings(layout)?;
+    applied.apply_to(&mut current);
+    settings::save_settings(layout, &current)
+}
+
+fn config_drifted(
+    running: bool,
+    applied: Option<&AppliedConfig>,
+    current: &Settings,
+) -> bool {
+    running && applied.map(|applied| !applied.matches(current)).unwrap_or(false)
 }
 
 pub(crate) fn run_action_inner(
@@ -129,18 +147,27 @@ pub(crate) fn run_action_inner(
             engine.stop()?;
             Ok(ActionOutcome::EngineStopped)
         }
+        Action::RestartEngine => {
+            let report = engine.restart(manifest)?;
+            Ok(ActionOutcome::EngineRestarted(report.stages))
+        }
+        Action::RevertConfig => {
+            let applied = engine
+                .applied_config()
+                .ok_or_else(|| "LLG is not running.".to_string())?;
+            revert_settings_to_applied(layout, &applied)?;
+            Ok(ActionOutcome::ConfigReverted)
+        }
         Action::ImportConfig(path) => {
             ensure_not_running(engine)?;
             ops::import_wireguard_config(layout, &path)?;
             Ok(ActionOutcome::ConfigImported)
         }
         Action::ResetToDefaults => {
-            ensure_not_running(engine)?;
             ops::reset_settings(layout)?;
             Ok(ActionOutcome::ResetDone)
         }
         Action::AddApp { name, kind, value } => {
-            ensure_not_running(engine)?;
             let mut current = settings::load_settings(layout)?;
             let name = name.trim().to_string();
             let value = value.trim().to_string();
@@ -163,7 +190,6 @@ pub(crate) fn run_action_inner(
             Ok(ActionOutcome::AppAdded)
         }
         Action::RemoveApp { index } => {
-            ensure_not_running(engine)?;
             let mut current = settings::load_settings(layout)?;
             if index >= current.apps.len() {
                 return Err("application is no longer in the list".to_string());
@@ -173,7 +199,6 @@ pub(crate) fn run_action_inner(
             Ok(ActionOutcome::AppRemoved)
         }
         Action::SetTier(tier) => {
-            ensure_not_running(engine)?;
             tier.validate()?;
             let mut current = settings::load_settings(layout)?;
             current.tier = tier;
@@ -211,6 +236,7 @@ struct LlgApp {
     config: Option<WgConfig>,
     settings: Settings,
     engine_status: EngineStatus,
+    applied_config: Option<AppliedConfig>,
     vps_addr: Option<String>,
     prereq_notes: Vec<String>,
     suggested_config: Option<PathBuf>,
@@ -254,6 +280,7 @@ impl LlgApp {
                 children_alive: 0,
                 tunnel_present: false,
             },
+            applied_config: None,
             vps_addr: None,
             prereq_notes: Vec::new(),
             suggested_config,
@@ -301,6 +328,11 @@ impl LlgApp {
         }
         let was_running = self.engine_status.running;
         self.engine_status = self.engine.status();
+        self.applied_config = if self.engine_status.running {
+            self.engine.applied_config()
+        } else {
+            None
+        };
         if was_running != self.engine_status.running {
             self.traffic = None;
             self.last_traffic_check = None;
@@ -309,7 +341,7 @@ impl LlgApp {
     }
 
     fn can_edit_routing(&self) -> bool {
-        !self.busy && !self.engine_status.running
+        !self.busy
     }
 
     fn apply_engine_status(&mut self, status: EngineStatus) {
@@ -489,6 +521,13 @@ impl LlgApp {
                 stages.iter().map(|s| s.duration_ms).sum::<u64>()
             ),
             ActionOutcome::EngineStopped => "LLG stopped.".to_string(),
+            ActionOutcome::EngineRestarted(stages) => format!(
+                "LLG restarted in {} ms.",
+                stages.iter().map(|s| s.duration_ms).sum::<u64>()
+            ),
+            ActionOutcome::ConfigReverted => {
+                "Changes reverted to the running configuration.".to_string()
+            }
             ActionOutcome::ConfigImported => "WireGuard config imported.".to_string(),
             ActionOutcome::ResetDone => {
                 "Defaults restored. Your WireGuard config was kept.".to_string()
@@ -601,6 +640,14 @@ fn start_engine_enabled(busy: bool, deps_ready: bool, running: bool) -> bool {
 
 fn stop_engine_enabled(busy: bool, running: bool) -> bool {
     !busy && running
+}
+
+fn restart_engine_enabled(busy: bool, deps_ready: bool, running: bool, drifted: bool) -> bool {
+    !busy && deps_ready && running && drifted
+}
+
+fn revert_changes_enabled(busy: bool, running: bool, drifted: bool) -> bool {
+    !busy && running && drifted
 }
 
 fn should_poll_engine(last: Option<Instant>, now: Instant) -> bool {
@@ -1477,5 +1524,78 @@ mod tests {
         assert!(app.deps_ready() == false);
         assert_eq!(app.active_tab, Tab::Config);
         assert!(app.traffic.is_none());
+    }
+
+    #[test]
+    fn config_drift_detects_tier_and_apps_and_clears_on_revert() {
+        let settings = settings::default_settings();
+        let applied = AppliedConfig::from_settings(&settings);
+        assert!(!config_drifted(false, Some(&applied), &settings));
+        assert!(!config_drifted(true, None, &settings));
+        assert!(!config_drifted(true, Some(&applied), &settings));
+
+        let mut tier_changed = settings.clone();
+        tier_changed.tier = Tier { client: 2, server: 2 };
+        assert!(config_drifted(true, Some(&applied), &tier_changed));
+        let mut reverted = tier_changed.clone();
+        applied.apply_to(&mut reverted);
+        assert!(!config_drifted(true, Some(&applied), &reverted));
+
+        let mut apps_changed = settings.clone();
+        apps_changed.apps.pop();
+        assert!(config_drifted(true, Some(&applied), &apps_changed));
+        let mut order_changed = settings.clone();
+        order_changed.apps.reverse();
+        assert!(config_drifted(true, Some(&applied), &order_changed));
+    }
+
+    #[test]
+    fn restart_revert_gating_helpers() {
+        assert!(restart_engine_enabled(false, true, true, true));
+        assert!(!restart_engine_enabled(true, true, true, true));
+        assert!(!restart_engine_enabled(false, false, true, true));
+        assert!(!restart_engine_enabled(false, true, false, true));
+        assert!(!restart_engine_enabled(false, true, true, false));
+        assert!(revert_changes_enabled(false, true, true));
+        assert!(!revert_changes_enabled(true, true, true));
+        assert!(!revert_changes_enabled(false, false, true));
+        assert!(!revert_changes_enabled(false, true, false));
+    }
+
+    #[test]
+    fn revert_settings_restores_applied_tier_and_apps() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let applied = AppliedConfig {
+            tier: Tier { client: 2, server: 4 },
+            apps: vec![RoutedApp {
+                name: "CS2".to_string(),
+                match_kind: AppMatch::ProgramName,
+                value: "cs2".to_string(),
+            }],
+        };
+        let mut changed = settings::default_settings();
+        changed.tier = Tier { client: 7, server: 7 };
+        changed.apps.clear();
+        settings::save_settings(&layout, &changed).unwrap();
+        let wg_before = fs::read(layout.wireguard_conf()).unwrap();
+
+        revert_settings_to_applied(&layout, &applied).unwrap();
+        let loaded = settings::load_settings(&layout).unwrap();
+        assert_eq!(loaded.tier, applied.tier);
+        assert_eq!(loaded.apps, applied.apps);
+        assert_eq!(fs::read(layout.wireguard_conf()).unwrap(), wg_before);
+    }
+
+    #[test]
+    fn restart_and_revert_actions_require_running_engine() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let manifest = Manifest::embedded().unwrap();
+        for action in [Action::RestartEngine, Action::RevertConfig] {
+            let err = run_action_inner(action, &layout, &manifest, &engine, &mut |_| {}).unwrap_err();
+            assert!(err.contains("not running"), "error was: {err}");
+        }
     }
 }
