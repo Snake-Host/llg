@@ -672,6 +672,10 @@ fn stop_engine_enabled(busy: bool, running: bool) -> bool {
     !busy && running
 }
 
+fn import_config_enabled(busy: bool, running: bool) -> bool {
+    !busy && !running
+}
+
 fn restart_engine_enabled(busy: bool, deps_ready: bool, running: bool, drifted: bool) -> bool {
     !busy && deps_ready && running && drifted
 }
@@ -951,7 +955,10 @@ impl LlgApp {
                 }
             }
             if ui
-                .add_enabled(!self.busy, egui::Button::new("Import wireguard.conf..."))
+                .add_enabled(
+                    import_config_enabled(self.busy, self.engine_status.running),
+                    egui::Button::new("Import wireguard.conf..."),
+                )
                 .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
@@ -1572,6 +1579,14 @@ mod tests {
         .unwrap();
         assert_eq!(load_settings(&layout).unwrap(), settings::default_settings());
         assert!(layout.wireguard_conf().is_file());
+    }
+
+    #[test]
+    fn import_config_disabled_while_running_or_busy() {
+        assert!(import_config_enabled(false, false));
+        assert!(!import_config_enabled(true, false));
+        assert!(!import_config_enabled(false, true));
+        assert!(!import_config_enabled(true, true));
     }
 
     #[test]
