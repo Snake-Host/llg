@@ -10,6 +10,7 @@ mod platform;
 mod settings;
 mod singbox_config;
 mod tiers;
+mod traffic;
 mod wgconfig;
 
 use assets::Layout;
