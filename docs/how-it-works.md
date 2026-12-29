@@ -75,7 +75,7 @@ The GUI process (or `llg run`) is the supervisor. Starting LLG runs timed stages
 
 ## Live traffic view
 
-The GUI has three tabs: **Config** (default), **Applications**, and **Traffic**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows.
+The GUI has four tabs: **Config** (default), **Applications**, **Traffic**, and **About**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows. The window title, heading, and **About** tab show the LLG version.
 
 - **Before FEC per app is exact** app payload measured by `sing-box`. LLG enables a loopback-only Clash API (`127.0.0.1` on a per-run ephemeral port) protected by a random per-run bearer secret that is redacted and never logged, and polls its connection counters about every 500 ms.
 - **After FEC per app is estimated** by scaling each app's before-FEC rate by the measured tunnel-wide ratio for that direction (`app_before * tunnel_after / tunnel_before`). It is marked `*` in the GUI, and shows `—` when no ratio exists (for example, when tunnel before rate is zero) rather than showing zero or NaN.
