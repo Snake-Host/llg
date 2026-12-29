@@ -173,7 +173,7 @@ pub fn running_processes() -> Result<Vec<RunningProcess>, String> {
     ))
 }
 
-pub fn open_path(path: &Path) -> Result<(), String> {
+fn shell_open(target: &str) -> Result<(), String> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -181,19 +181,27 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     };
     let operation = wide("open");
-    let file = wide(&path.to_string_lossy());
+    let target_wide = wide(target);
     let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(operation.as_ptr()),
-            PCWSTR(file.as_ptr()),
+            PCWSTR(target_wide.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
     if result.0 as isize <= 32 {
-        return Err(format!("failed to open {}", path.display()));
+        return Err(format!("failed to open {target}"));
     }
     Ok(())
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    shell_open(&path.to_string_lossy())
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    shell_open(url)
 }

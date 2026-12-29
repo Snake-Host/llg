@@ -186,6 +186,17 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|err| format!("failed to open {}: {err}", path.display()))
 }
 
+pub fn open_url(url: &str) -> Result<(), String> {
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to open {url}: {err}"))
+}
+
 pub fn app_name_from_path(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?.trim();
     if name.is_empty() {

@@ -199,6 +199,10 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     super::windows_process::open_path(path)
 }
 
+pub fn open_url(url: &str) -> Result<(), String> {
+    super::windows_process::open_url(url)
+}
+
 pub fn lan_ipv4() -> Result<String, String> {
     super::windows_network::lan_ipv4()
 }

@@ -61,8 +61,13 @@ fn about_lines() -> Vec<String> {
         "Runtime components: sing-box, UDPspeeder (speederv2), and WireGuard for Windows."
             .to_string(),
         "Third-party notices and license texts are included in the release archive.".to_string(),
-        "Project: https://github.com/Snake-Host/llg".to_string(),
-        "Releases: https://github.com/Snake-Host/llg/releases".to_string(),
+    ]
+}
+
+fn about_links() -> [(&'static str, &'static str); 2] {
+    [
+        ("Project", "https://github.com/Snake-Host/llg"),
+        ("Releases", "https://github.com/Snake-Host/llg/releases"),
     ]
 }
 
@@ -1179,12 +1184,26 @@ impl LlgApp {
     }
 
     fn show_about_tab(&mut self, ui: &mut egui::Ui) {
+        let mut open_url: Option<&'static str> = None;
         ui.group(|ui| {
             ui.heading("About");
             for line in about_lines() {
                 ui.label(line);
             }
+            for (label, url) in about_links() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{label}:"));
+                    if ui.link(url).clicked() {
+                        open_url = Some(url);
+                    }
+                });
+            }
         });
+        if let Some(url) = open_url {
+            if let Err(err) = platform::open_url(url) {
+                self.error = Some(err);
+            }
+        }
     }
 
     fn show_add_dialog(&mut self, ctx: &egui::Context) {
@@ -1694,9 +1713,13 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains(env::consts::OS)));
         assert!(lines.iter().any(|line| line.contains(env::consts::ARCH)));
         assert!(lines.iter().any(|line| line.contains("AGPL-3.0-or-later")));
-        assert!(lines
-            .iter()
-            .any(|line| line.contains("github.com/Snake-Host/llg")));
+        let links = about_links();
+        assert!(links.iter().any(|(label, url)| {
+            *label == "Project" && *url == "https://github.com/Snake-Host/llg"
+        }));
+        assert!(links.iter().any(|(label, url)| {
+            *label == "Releases" && *url == "https://github.com/Snake-Host/llg/releases"
+        }));
     }
 
     #[test]
