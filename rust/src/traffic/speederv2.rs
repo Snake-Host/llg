@@ -75,7 +75,9 @@ pub(crate) fn parse_report(line: &str) -> Option<Speederv2Counters> {
     let (download_before_bytes, rest) = take_number(rest)?;
     let rest = rest.strip_prefix(" byte) (fec:")?;
     let (_, rest) = take_number(rest)?;
-    let rest = rest.strip_prefix(" pkt,")?;
+    let rest = rest
+        .strip_prefix(" pkt;")
+        .or_else(|| rest.strip_prefix(" pkt,"))?;
     let (download_after_bytes, rest) = take_number(rest)?;
     let _ = rest.strip_prefix(" byte)")?;
 
@@ -149,7 +151,7 @@ mod tests {
 
     #[test]
     fn parses_plain_and_colored_report_lines() {
-        let line = "2026-12-29 [report]client-->server:(original:10 pkt;1000 byte) (fec:20 pkt,5000 byte)  server-->client:(original:30 pkt;3000 byte) (fec:40 pkt,15000 byte)";
+        let line = "2026-12-29 [report]client-->server:(original:10 pkt;1000 byte) (fec:20 pkt,5000 byte)  server-->client:(original:30 pkt;3000 byte) (fec:40 pkt;15000 byte)";
         let expected = Speederv2Counters {
             upload_before_bytes: 1000,
             upload_after_bytes: 5000,
