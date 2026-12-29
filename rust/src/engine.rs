@@ -795,8 +795,6 @@ impl Engine {
         }
     }
 
-    // Consumed by the Traffic tab (Task 5); staged until the GUI reads it.
-    #[allow(dead_code)]
     pub(crate) fn traffic_snapshot(&self) -> Option<TrafficSnapshot> {
         let inner = self.inner.lock().ok()?;
         inner.traffic.as_ref()?.snapshot()

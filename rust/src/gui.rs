@@ -9,6 +9,7 @@ use crate::manifest::{self, Manifest};
 use crate::ops;
 use crate::platform;
 use crate::settings::{self, AppMatch, RoutedApp, Settings, Tier};
+use crate::traffic::{TrafficSnapshot, TrafficStatus};
 use crate::wgconfig::WgConfig;
 use eframe::egui;
 use std::env;
@@ -36,6 +37,13 @@ pub fn require_display(display: Option<&str>, wayland: Option<&str>) -> Result<(
                 .to_string(),
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Config,
+    Applications,
+    Traffic,
 }
 
 #[derive(Clone, Debug)]
@@ -220,6 +228,9 @@ struct LlgApp {
     last_state_check: Option<Instant>,
     state_rx: Option<mpsc::Receiver<EngineStatus>>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
+    active_tab: Tab,
+    traffic: Option<TrafficSnapshot>,
+    last_traffic_check: Option<Instant>,
 }
 
 impl LlgApp {
@@ -260,6 +271,9 @@ impl LlgApp {
             last_state_check: None,
             state_rx: None,
             worker_rx: None,
+            active_tab: Tab::Config,
+            traffic: None,
+            last_traffic_check: None,
         };
         app.refresh();
         app
@@ -285,7 +299,12 @@ impl LlgApp {
             Ok(settings) => self.settings = settings,
             Err(err) => self.error = Some(err),
         }
+        let was_running = self.engine_status.running;
         self.engine_status = self.engine.status();
+        if was_running != self.engine_status.running {
+            self.traffic = None;
+            self.last_traffic_check = None;
+        }
         self.prereq_notes = platform::prerequisite_guidance(&self.layout);
     }
 
@@ -295,10 +314,29 @@ impl LlgApp {
 
     fn apply_engine_status(&mut self, status: EngineStatus) {
         let was_running = self.engine_status.running;
+        let is_running = status.running;
         self.engine_status = status;
-        if was_running && !self.engine_status.running {
+        if was_running != is_running {
+            self.traffic = None;
+            self.last_traffic_check = None;
+        }
+        if was_running && !is_running {
             self.refresh();
         }
+    }
+
+    fn poll_traffic(&mut self) {
+        if !self.engine_status.running {
+            self.traffic = None;
+            self.last_traffic_check = None;
+            return;
+        }
+        let now = Instant::now();
+        if !should_poll_traffic(self.last_traffic_check, now) {
+            return;
+        }
+        self.last_traffic_check = Some(now);
+        self.traffic = self.engine.traffic_snapshot();
     }
 
     fn poll_engine_state(&mut self, ctx: &egui::Context) {
@@ -555,6 +593,7 @@ fn build_add_candidate(
 }
 
 const ENGINE_POLL_INTERVAL: Duration = Duration::from_millis(750);
+const TRAFFIC_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 fn start_engine_enabled(busy: bool, deps_ready: bool, running: bool) -> bool {
     !busy && deps_ready && !running
@@ -567,6 +606,31 @@ fn stop_engine_enabled(busy: bool, running: bool) -> bool {
 fn should_poll_engine(last: Option<Instant>, now: Instant) -> bool {
     last.map(|checked| now.duration_since(checked) >= ENGINE_POLL_INTERVAL)
         .unwrap_or(true)
+}
+
+fn should_poll_traffic(last: Option<Instant>, now: Instant) -> bool {
+    last.map(|checked| now.duration_since(checked) >= TRAFFIC_POLL_INTERVAL)
+        .unwrap_or(true)
+}
+
+fn format_rate(rate: f64) -> String {
+    if !rate.is_finite() || rate < 0.0 {
+        return "0 B/s".to_string();
+    }
+    if rate < 1024.0 {
+        format!("{} B/s", rate as u64)
+    } else if rate < 1024.0 * 1024.0 {
+        format!("{:.1} KiB/s", rate / 1024.0)
+    } else {
+        format!("{:.2} MiB/s", rate / (1024.0 * 1024.0))
+    }
+}
+
+fn format_optional_rate(rate: Option<f64>) -> String {
+    match rate {
+        Some(value) => format_rate(value),
+        None => "—".to_string(),
+    }
 }
 
 fn remap_process_selection(
@@ -595,287 +659,23 @@ impl eframe::App for LlgApp {
         let ctx = ui.ctx().clone();
         self.poll_worker();
         self.poll_engine_state(&ctx);
+        self.poll_traffic();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("LossLessGaming");
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");
             ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.active_tab, Tab::Config, "Config");
+                ui.selectable_value(&mut self.active_tab, Tab::Applications, "Applications");
+                ui.selectable_value(&mut self.active_tab, Tab::Traffic, "Traffic");
+            });
+            ui.add_space(8.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.group(|ui| {
-                    ui.heading("Dependencies");
-                    for dep in &self.deps {
-                        ui.horizontal(|ui| {
-                            ui.monospace(&dep.name);
-                            let installed_label = dep.installed.as_deref().unwrap_or(if dep.ready {
-                                "detected"
-                            } else {
-                                "none"
-                            });
-                            ui.label(format!(
-                                "installed {installed_label} / target {}",
-                                dep.target
-                            ));
-                            if dep.ready {
-                                ui.colored_label(egui::Color32::from_rgb(40, 160, 70), "ready");
-                            } else {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(190, 120, 20),
-                                    "needs setup",
-                                );
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        if !self.deps_ready()
-                            && ui
-                                .add_enabled(!self.busy, egui::Button::new("Set up LLG"))
-                                .clicked()
-                        {
-                            self.start_worker(Action::InstallMissing, &ctx);
-                        }
-                        if ui
-                            .add_enabled(!self.busy, egui::Button::new("Check for updates"))
-                            .clicked()
-                        {
-                            self.start_worker(Action::UpdateDependencies, &ctx);
-                        }
-                    });
-                    if let Some(progress) = &self.progress {
-                        ui.label(progress);
-                    }
-                });
-                ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.heading("WireGuard");
-                    match &self.config {
-                        Some(wg) => {
-                            ui.label(format!("Address: {}", wg.address.join(", ")));
-                            ui.label(format!(
-                                "Endpoint: {}:{}",
-                                wg.endpoint_host, wg.endpoint_port
-                            ));
-                            if let Some(vps) = &self.vps_addr {
-                                ui.label(format!("VPS: {vps}"));
-                            }
-                        }
-                        None => {
-                            ui.label("No WireGuard config imported yet.");
-                        }
-                    }
-                    if self.config.is_none() {
-                        if let Some(path) = self.suggested_config.clone() {
-                            ui.label(format!("Found wireguard.conf at {}", path.display()));
-                            if ui
-                                .add_enabled(
-                                    !self.busy && !self.engine_status.running,
-                                    egui::Button::new("Use this wireguard.conf"),
-                                )
-                                .clicked()
-                            {
-                                self.start_worker(Action::ImportConfig(path), &ctx);
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Import wireguard.conf..."))
-                        .clicked()
-                    {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("WireGuard", &["conf"])
-                            .pick_file()
-                        {
-                            self.start_worker(Action::ImportConfig(path), &ctx);
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.heading("Routing tier");
-                    let can_edit = self.can_edit_routing();
-                    let mut requested_tier: Option<Tier> = None;
-                    ui.add_enabled_ui(can_edit, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Client (upload):");
-                            egui::ComboBox::from_id_salt("client_tier")
-                                .selected_text(format!("C{}", self.settings.tier.client))
-                                .show_ui(ui, |ui| {
-                                    for client in 0..=7u8 {
-                                        if ui
-                                            .selectable_label(
-                                                self.settings.tier.client == client,
-                                                format!("C{client}"),
-                                            )
-                                            .clicked()
-                                            && client != self.settings.tier.client
-                                        {
-                                            requested_tier = Some(Tier {
-                                                client,
-                                                server: self.settings.tier.server,
-                                            });
-                                        }
-                                    }
-                                });
-                            ui.label("Server (download):");
-                            egui::ComboBox::from_id_salt("server_tier")
-                                .selected_text(format!("T{}", self.settings.tier.server))
-                                .show_ui(ui, |ui| {
-                                    for server in 0..=7u8 {
-                                        if ui
-                                            .selectable_label(
-                                                self.settings.tier.server == server,
-                                                format!("T{server}"),
-                                            )
-                                            .clicked()
-                                            && server != self.settings.tier.server
-                                        {
-                                            requested_tier = Some(Tier {
-                                                client: self.settings.tier.client,
-                                                server,
-                                            });
-                                        }
-                                    }
-                                });
-                        });
-                    });
-                    ui.label(format!(
-                        "Selected profile: C{}-S{} — upload C{} ({}), download S{} ({})",
-                        self.settings.tier.client,
-                        self.settings.tier.server,
-                        self.settings.tier.client,
-                        tier_fec_label(self.settings.tier.client),
-                        self.settings.tier.server,
-                        tier_fec_label(self.settings.tier.server),
-                    ));
-                    if let Some(hint) = config_hint(self.config.is_some()) {
-                        ui.label(hint);
-                    } else if self.engine_status.running {
-                        ui.label("Stop LLG to change tiers and applications.");
-                    }
-                    if let Some(selection) = requested_tier {
-                        self.start_worker(Action::SetTier(selection), &ctx);
-                    }
-                });
-                ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.heading("Applications");
-                    let can_edit = self.can_edit_routing();
-                    let apps = self.settings.apps.clone();
-                    if apps.is_empty() {
-                        ui.label("No applications routed yet.");
-                    }
-                    for (index, app) in apps.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let kind_label = match app.match_kind {
-                                AppMatch::ProgramName => "program name",
-                                AppMatch::ExactPath => "path",
-                            };
-                            ui.label(format!("{} — {}: {}", app.name, kind_label, app.value));
-                            if ui
-                                .add_enabled(can_edit, egui::Button::new("Remove"))
-                                .clicked()
-                            {
-                                self.start_worker(Action::RemoveApp { index }, &ctx);
-                            }
-                        });
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.busy && can_edit && !self.add_dialog_open,
-                            egui::Button::new("Add application..."),
-                        )
-                        .clicked()
-                    {
-                        self.add_dialog_open = true;
-                        self.process_search.clear();
-                        self.selected_process = None;
-                        self.browsed_path = None;
-                        self.match_kind = AppMatch::ProgramName;
-                        self.refresh_process_list();
-                    }
-                    if let Some(hint) = config_hint(self.config.is_some()) {
-                        ui.label(hint);
-                    } else if self.engine_status.running {
-                        ui.label("Stop LLG to change tiers and applications.");
-                    }
-                });
-                ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.heading("LLG");
-                    if self.engine_status.running {
-                        ui.label("LLG is running.");
-                    } else {
-                        ui.label("LLG is not running.");
-                    }
-                    let ready = self.deps_ready();
-                    if !ready {
-                        ui.label("Install dependencies before starting LLG.");
-                    }
-                    let mut start_clicked = false;
-                    let mut stop_clicked = false;
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                start_engine_enabled(self.busy, ready, self.engine_status.running),
-                                egui::Button::new("Start LLG"),
-                            )
-                            .clicked()
-                        {
-                            start_clicked = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                stop_engine_enabled(self.busy, self.engine_status.running),
-                                egui::Button::new("Stop LLG"),
-                            )
-                            .clicked()
-                        {
-                            stop_clicked = true;
-                        }
-                    });
-                    if start_clicked {
-                        self.start_worker(Action::StartEngine, &ctx);
-                    }
-                    if stop_clicked {
-                        self.start_worker(Action::StopEngine, &ctx);
-                    }
-                    for note in &self.prereq_notes {
-                        ui.label(egui::RichText::new(note).small());
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Reset to defaults"))
-                        .clicked()
-                    {
-                        self.pending_reset_confirmation = true;
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Export diagnostics..."))
-                        .clicked()
-                    {
-                        let default_name = "llg-diagnostics.zip";
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name(default_name)
-                            .save_file()
-                        {
-                            self.start_worker(Action::ExportDiagnostics(Some(path)), &ctx);
-                        }
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Export diagnostics here"))
-                        .clicked()
-                    {
-                        self.start_worker(Action::ExportDiagnostics(None), &ctx);
-                    }
-                    if ui
-                        .add_enabled(!self.busy, egui::Button::new("Open logs"))
-                        .clicked()
-                    {
-                        if let Err(err) = platform::open_path(&logging::log_dir(&self.layout)) {
-                            self.error = Some(err);
-                        }
-                    }
-                });
+                match self.active_tab {
+                    Tab::Config => self.show_config_tab(ui, &ctx),
+                    Tab::Applications => self.show_applications_tab(ui, &ctx),
+                    Tab::Traffic => self.show_traffic_tab(ui),
+                }
                 if let Some(message) = &self.message {
                     ui.label(message);
                 }
@@ -929,6 +729,343 @@ impl eframe::App for LlgApp {
 }
 
 impl LlgApp {
+    fn show_config_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.group(|ui| {
+            ui.heading("Dependencies");
+            for dep in &self.deps {
+                ui.horizontal(|ui| {
+                    ui.monospace(&dep.name);
+                    let installed_label = dep.installed.as_deref().unwrap_or(if dep.ready {
+                        "detected"
+                    } else {
+                        "none"
+                    });
+                    ui.label(format!(
+                        "installed {installed_label} / target {}",
+                        dep.target
+                    ));
+                    if dep.ready {
+                        ui.colored_label(egui::Color32::from_rgb(40, 160, 70), "ready");
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(190, 120, 20),
+                            "needs setup",
+                        );
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if !self.deps_ready()
+                    && ui
+                        .add_enabled(!self.busy, egui::Button::new("Set up LLG"))
+                        .clicked()
+                {
+                    self.start_worker(Action::InstallMissing, ctx);
+                }
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Check for updates"))
+                    .clicked()
+                {
+                    self.start_worker(Action::UpdateDependencies, ctx);
+                }
+            });
+            if let Some(progress) = &self.progress {
+                ui.label(progress);
+            }
+        });
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("WireGuard");
+            match &self.config {
+                Some(wg) => {
+                    ui.label(format!("Address: {}", wg.address.join(", ")));
+                    ui.label(format!(
+                        "Endpoint: {}:{}",
+                        wg.endpoint_host, wg.endpoint_port
+                    ));
+                    if let Some(vps) = &self.vps_addr {
+                        ui.label(format!("VPS: {vps}"));
+                    }
+                }
+                None => {
+                    ui.label("No WireGuard config imported yet.");
+                }
+            }
+            if self.config.is_none() {
+                if let Some(path) = self.suggested_config.clone() {
+                    ui.label(format!("Found wireguard.conf at {}", path.display()));
+                    if ui
+                        .add_enabled(
+                            !self.busy && !self.engine_status.running,
+                            egui::Button::new("Use this wireguard.conf"),
+                        )
+                        .clicked()
+                    {
+                        self.start_worker(Action::ImportConfig(path), ctx);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Import wireguard.conf..."))
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("WireGuard", &["conf"])
+                    .pick_file()
+                {
+                    self.start_worker(Action::ImportConfig(path), ctx);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("Routing tier");
+            let can_edit = self.can_edit_routing();
+            let mut requested_tier: Option<Tier> = None;
+            ui.add_enabled_ui(can_edit, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Client (upload):");
+                    egui::ComboBox::from_id_salt("client_tier")
+                        .selected_text(format!("C{}", self.settings.tier.client))
+                        .show_ui(ui, |ui| {
+                            for client in 0..=7u8 {
+                                if ui
+                                    .selectable_label(
+                                        self.settings.tier.client == client,
+                                        format!("C{client}"),
+                                    )
+                                    .clicked()
+                                    && client != self.settings.tier.client
+                                {
+                                    requested_tier = Some(Tier {
+                                        client,
+                                        server: self.settings.tier.server,
+                                    });
+                                }
+                            }
+                        });
+                    ui.label("Server (download):");
+                    egui::ComboBox::from_id_salt("server_tier")
+                        .selected_text(format!("T{}", self.settings.tier.server))
+                        .show_ui(ui, |ui| {
+                            for server in 0..=7u8 {
+                                if ui
+                                    .selectable_label(
+                                        self.settings.tier.server == server,
+                                        format!("T{server}"),
+                                    )
+                                    .clicked()
+                                    && server != self.settings.tier.server
+                                {
+                                    requested_tier = Some(Tier {
+                                        client: self.settings.tier.client,
+                                        server,
+                                    });
+                                }
+                            }
+                        });
+                });
+            });
+            ui.label(format!(
+                "Selected profile: C{}-S{} — upload C{} ({}), download S{} ({})",
+                self.settings.tier.client,
+                self.settings.tier.server,
+                self.settings.tier.client,
+                tier_fec_label(self.settings.tier.client),
+                self.settings.tier.server,
+                tier_fec_label(self.settings.tier.server),
+            ));
+            if let Some(hint) = config_hint(self.config.is_some()) {
+                ui.label(hint);
+            } else if self.engine_status.running {
+                ui.label("Stop LLG to change tiers and applications.");
+            }
+            if let Some(selection) = requested_tier {
+                self.start_worker(Action::SetTier(selection), ctx);
+            }
+        });
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.heading("LLG");
+            if self.engine_status.running {
+                ui.label("LLG is running.");
+            } else {
+                ui.label("LLG is not running.");
+            }
+            let ready = self.deps_ready();
+            if !ready {
+                ui.label("Install dependencies before starting LLG.");
+            }
+            let mut start_clicked = false;
+            let mut stop_clicked = false;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        start_engine_enabled(self.busy, ready, self.engine_status.running),
+                        egui::Button::new("Start LLG"),
+                    )
+                    .clicked()
+                {
+                    start_clicked = true;
+                }
+                if ui
+                    .add_enabled(
+                        stop_engine_enabled(self.busy, self.engine_status.running),
+                        egui::Button::new("Stop LLG"),
+                    )
+                    .clicked()
+                {
+                    stop_clicked = true;
+                }
+            });
+            if start_clicked {
+                self.start_worker(Action::StartEngine, ctx);
+            }
+            if stop_clicked {
+                self.start_worker(Action::StopEngine, ctx);
+            }
+            for note in &self.prereq_notes {
+                ui.label(egui::RichText::new(note).small());
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Reset to defaults"))
+                .clicked()
+            {
+                self.pending_reset_confirmation = true;
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Export diagnostics..."))
+                .clicked()
+            {
+                let default_name = "llg-diagnostics.zip";
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(default_name)
+                    .save_file()
+                {
+                    self.start_worker(Action::ExportDiagnostics(Some(path)), ctx);
+                }
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Export diagnostics here"))
+                .clicked()
+            {
+                self.start_worker(Action::ExportDiagnostics(None), ctx);
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Open logs"))
+                .clicked()
+            {
+                if let Err(err) = platform::open_path(&logging::log_dir(&self.layout)) {
+                    self.error = Some(err);
+                }
+            }
+        });
+    }
+
+    fn show_applications_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.group(|ui| {
+            ui.heading("Applications");
+            let can_edit = self.can_edit_routing();
+            let apps = self.settings.apps.clone();
+            if apps.is_empty() {
+                ui.label("No applications routed yet.");
+            }
+            for (index, app) in apps.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let kind_label = match app.match_kind {
+                        AppMatch::ProgramName => "program name",
+                        AppMatch::ExactPath => "path",
+                    };
+                    ui.label(format!("{} — {}: {}", app.name, kind_label, app.value));
+                    if ui
+                        .add_enabled(can_edit, egui::Button::new("Remove"))
+                        .clicked()
+                    {
+                        self.start_worker(Action::RemoveApp { index }, ctx);
+                    }
+                });
+            }
+            if ui
+                .add_enabled(
+                    !self.busy && can_edit && !self.add_dialog_open,
+                    egui::Button::new("Add application..."),
+                )
+                .clicked()
+            {
+                self.add_dialog_open = true;
+                self.process_search.clear();
+                self.selected_process = None;
+                self.browsed_path = None;
+                self.match_kind = AppMatch::ProgramName;
+                self.refresh_process_list();
+            }
+            if let Some(hint) = config_hint(self.config.is_some()) {
+                ui.label(hint);
+            } else if self.engine_status.running {
+                ui.label("Stop LLG to change tiers and applications.");
+            }
+        });
+    }
+
+    fn show_traffic_tab(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.heading("Traffic");
+            if !self.engine_status.running {
+                ui.label("Start LLG to see live traffic.");
+            } else if let Some(snapshot) = &self.traffic {
+                match snapshot.status {
+                    TrafficStatus::Measuring => {
+                        ui.label("Measuring traffic...");
+                    }
+                    TrafficStatus::Unavailable => {
+                        ui.label("Traffic measurement unavailable. LLG is still running.");
+                    }
+                    TrafficStatus::Live => {
+                        egui::Grid::new("traffic_grid")
+                            .num_columns(5)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.label("Application");
+                                ui.label("Up before");
+                                ui.label("Up after*");
+                                ui.label("Down before");
+                                ui.label("Down after*");
+                                ui.end_row();
+                                for row in &snapshot.apps {
+                                    ui.label(&row.name);
+                                    ui.label(format_rate(row.rates.upload_before));
+                                    ui.label(format_optional_rate(row.rates.upload_after));
+                                    ui.label(format_rate(row.rates.download_before));
+                                    ui.label(format_optional_rate(row.rates.download_after));
+                                    ui.end_row();
+                                }
+                                ui.label("Other routed");
+                                ui.label(format_rate(snapshot.other.upload_before));
+                                ui.label(format_optional_rate(snapshot.other.upload_after));
+                                ui.label(format_rate(snapshot.other.download_before));
+                                ui.label(format_optional_rate(snapshot.other.download_after));
+                                ui.end_row();
+                                ui.label("LLG total");
+                                ui.label(format_rate(snapshot.total.upload_before));
+                                ui.label(format_rate(snapshot.total.upload_after));
+                                ui.label(format_rate(snapshot.total.download_before));
+                                ui.label(format_rate(snapshot.total.download_after));
+                                ui.end_row();
+                            });
+                    }
+                }
+            } else {
+                ui.label("Traffic measurement unavailable.");
+            }
+            ui.add_space(8.0);
+            ui.label("* After FEC per app is estimated from the measured LLG tunnel ratio.");
+            ui.label("App rows count app payload; LLG total includes tunnel overhead.");
+        });
+    }
+
     fn show_add_dialog(&mut self, ctx: &egui::Context) {
         let can_edit = self.can_edit_routing();
         let processes_snapshot = self.process_list.clone();
@@ -1224,6 +1361,27 @@ mod tests {
     }
 
     #[test]
+    fn formats_traffic_rates_and_missing_values() {
+        assert_eq!(format_rate(0.0), "0 B/s");
+        assert_eq!(format_rate(-5.0), "0 B/s");
+        assert_eq!(format_rate(1023.0), "1023 B/s");
+        assert_eq!(format_rate(1024.0), "1.0 KiB/s");
+        assert_eq!(format_rate(1536.0), "1.5 KiB/s");
+        assert_eq!(format_rate(1024.0 * 1024.0), "1.00 MiB/s");
+        assert_eq!(format_rate(1.5 * 1024.0 * 1024.0), "1.50 MiB/s");
+        assert_eq!(format_optional_rate(None), "—");
+        assert_eq!(format_optional_rate(Some(0.0)), "0 B/s");
+    }
+
+    #[test]
+    fn traffic_poll_is_throttled_to_one_second() {
+        let now = Instant::now();
+        assert!(should_poll_traffic(None, now));
+        assert!(!should_poll_traffic(Some(now), now + Duration::from_millis(500)));
+        assert!(should_poll_traffic(Some(now), now + Duration::from_millis(1000)));
+    }
+
+    #[test]
     fn settings_actions_add_remove_tier_and_reset() {
         let tmp = tempfile::TempDir::new().unwrap();
         let layout = layout(&tmp);
@@ -1315,5 +1473,7 @@ mod tests {
         assert_eq!(app.settings.tier, Tier { client: 3, server: 5 });
         assert!(app.config.is_some());
         assert!(app.deps_ready() == false);
+        assert_eq!(app.active_tab, Tab::Config);
+        assert!(app.traffic.is_none());
     }
 }
