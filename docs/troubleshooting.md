@@ -45,7 +45,7 @@ sudo setcap cap_net_admin=ep "$LLG_HOME/deps/sing-box/<version>/sing-box"
 If `/dev/net/tun` is missing, enable TUN support or load the `tun` kernel module. If `setcap` is not installed, install your distro's `libcap`/`libcap2-bin` package or equivalent.
 
 **"LLG is running. Stop LLG before changing settings." / controls disabled**
-Importing a config, resetting, changing tiers, or adding/removing applications requires LLG to be stopped. Click **Stop LLG** (or press Ctrl+C in `llg run`), then try again.
+Tier and application changes (including **Reset to defaults**) are allowed while LLG is running; click **Restart LLG** in the footer to apply them or **Revert changes** to undo them. Importing a WireGuard config still requires LLG to be stopped. Click **Stop LLG** (or press Ctrl+C in `llg run`), then try again.
 
 **Stop LLG says not running / leftover processes**
 **Stop LLG** uses the runtime state for this `LLG_HOME` and verifies process identities before signalling. If it says not running, the supervisor already exited or components were not started by this `LLG_HOME`. On the next start, stale locks/runtime state from a crashed supervisor are cleaned automatically. Other `LLG_HOME` instances are never touched.
@@ -87,7 +87,7 @@ LLG detects the LAN IPv4 address, renders `%LOCALAPPDATA%\LLG\client\windows\llg
 **Stop LLG** targets only the `llg-wg` tunnel service and processes recorded for this `LLG_HOME`, and is available whenever LLG is running or an orphaned `llg-wg` service is present. An orphaned tunnel after a crash/reboot can be removed with **Stop LLG** or `llg stop`. Other LLG installations using a different `LLG_HOME` are never touched.
 
 **"LLG is running. Stop LLG before changing settings." / controls disabled**
-Importing a config, resetting, changing tiers, or adding/removing applications requires LLG and the `llg-wg` tunnel to be stopped. Click **Stop LLG**, then try again.
+Tier and application changes (including **Reset to defaults**) are allowed while LLG is running; click **Restart LLG** in the footer to apply them or **Revert changes** to undo them. Importing a WireGuard config still requires LLG and the `llg-wg` tunnel to be stopped. Click **Stop LLG**, then try again.
 
 **Changed your WireGuard config?**
 Stop LLG, then click **Import wireguard.conf...** in the LLG window (settings are preserved) or run:

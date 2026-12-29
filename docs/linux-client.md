@@ -13,7 +13,7 @@ LLG on Linux is a small native graphical app (with a CLI fallback) that manages 
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. If a `wireguard.conf` sits next to the executable, LLG offers to use it.
 4. The GUI has **Config** (default), **Applications**, and **Traffic** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates.
-5. Click **Start LLG** on the **Config** tab. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
+5. Click **Start LLG** in the shared footer. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
 
 ## Where files live
 
@@ -38,14 +38,15 @@ Under **Routing tier**, two dropdowns pick the profile:
 - **Client (upload)** — `C0..C7` (FEC upload tier)
 - **Server (download)** — `T0..T7` (`T1` means download tier `S1`; `Ty` selects VPS UDP port `33820 + y`)
 
-The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier saves `client/config/llg-settings.json`; the next **Start LLG** uses it. Changing the tier requires LLG to be stopped.
+The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier saves `client/config/llg-settings.json`; the next **Start LLG** uses it. Tier changes can be made while LLG is running; the footer shows **Restart LLG** and **Revert changes** while the saved tier differs from the running tier.
 
 ## Starting and stopping
 
-The GUI process (or `llg run`) is the supervisor. While LLG is running, **Start LLG** is disabled and **Stop LLG** is enabled; tier/app/config controls are disabled with a hint to stop LLG first.
+The GUI process (or `llg run`) is the supervisor. The shared footer is visible on every tab and contains **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes**. While LLG is running, Start is disabled and Stop is enabled. Restart and Revert are enabled only when the saved tier or routed apps differ from the running configuration; reverting the edits by hand, or clicking **Revert changes**, makes them equal again and disables both.
 
 - **Start LLG** loads settings and `wireguard.conf`, generates and validates `sing-box.json` with `sing-box check`, starts `speederv2`, and starts `sing-box`. Each stage is timed and logged (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`). If any stage fails, previously started components are stopped and the error includes the log folder.
 - **Stop LLG** terminates `sing-box` and `speederv2` with bounded waits, verifies process identities before signalling, and removes the runtime state. Closing the GUI window also stops the engine.
+- **Restart LLG** stops and starts LLG in one action using the current saved tier and apps; **Revert changes** restores the tier and apps that are currently running without stopping LLG. Both are disabled while work is in progress or when there is no drift.
 - On the next start, stale locks/runtime state from a crashed supervisor are detected via process identity and cleaned automatically.
 - A separate terminal can run `llg stop` while `llg run` is active; both use the same runtime state and lock.
 
@@ -59,7 +60,7 @@ The **Applications** tab lists the apps routed through LLG (by default CS2 and F
 2. Choose **Match by**: **Program name** (the default — matches the program wherever it is installed) or **Exact path** (matches only that executable file).
 3. Check the preview and click **Add**.
 
-Apps are stored in `client/config/llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. Changing apps requires LLG to be stopped.
+Apps are stored in `client/config/llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. App changes can be made while LLG is running; use **Restart LLG** in the footer to apply them or **Revert changes** to restore the running app list.
 
 ## Traffic
 

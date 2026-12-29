@@ -18,9 +18,9 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 3. Click **Import wireguard.conf...** and choose your WireGuard config file. Your config is saved under LLG's data directory with restrictive permissions.
 4. In the LLG window, choose your **Client (upload)** tier (`C0..C7`) and **Server (download)** tier (`T0..T7`) in the **Routing tier** dropdowns — the default is `C0-S1` (`C0` / `T1`). In **Applications**, add or remove the apps routed through LLG (defaults: CS2 and Firefox).
 5. Click **Start LLG**. LLG starts `speederv2` and `sing-box`; the selected apps follow the WireGuard + FEC path.
-6. Open CS2 or Firefox. Click **Stop LLG** in the LLG window (or close the window) to stop all LLG components.
+6. Open CS2 or Firefox. Click **Stop LLG** in the footer (or close the window) to stop all LLG components.
 
-> Changing tiers, apps, or config needs LLG stopped; click **Stop LLG** first. Settings are saved atomically to `client/config/llg-settings.json`.
+> The footer is visible on every tab with **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes**. Tier and app changes can be made while LLG is running; click **Restart LLG** to apply them or **Revert changes** to undo them. Importing a WireGuard config still needs LLG stopped. Settings are saved atomically to `client/config/llg-settings.json`.
 
 > **TUN / WireGuard permissions:** LLG checks the installed `sing-box` binary for `CAP_NET_ADMIN`. If it is missing, LLG requests privilege escalation (pkexec, graphical sudo dialog, or terminal sudo prompt) to apply `setcap cap_net_admin=ep` to that exact binary (and checks again after dependency updates). If the prompt is unavailable or cancelled, LLG shows the manual command as a fallback — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
@@ -30,8 +30,8 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies UDPspeeder (`speederv2`) and sing-box, installs **WireGuard for Windows** automatically if it is missing, and adds scoped Windows Firewall allow rules for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` so Windows does not prompt on first start. Internet is needed for this first setup.
 3. Click **Import wireguard.conf...** and choose your WireGuard config.
 4. Choose your **Client (upload)** / **Server (download)** tiers under **Routing tier** (`C0..C7` / `T0..T7`, default `C0-S1`) and manage routed apps in **Applications**.
-5. Click **Start LLG**. LLG prepares the `llg-wg` kernel tunnel and starts `speederv2` and `sing-box`; the selected apps follow the tunnel.
-6. Open CS2 or Firefox. Click **Stop LLG** in the LLG window to stop the components and remove the `llg-wg` tunnel service.
+5. Click **Start LLG** in the footer. LLG prepares the `llg-wg` kernel tunnel and starts `speederv2` and `sing-box`; the selected apps follow the tunnel.
+6. Open CS2 or Firefox. Click **Stop LLG** in the footer to stop the components and remove the `llg-wg` tunnel service.
 
 Details: [Windows client](windows-client.md).
 
@@ -56,7 +56,7 @@ On Windows, run `llg-windows-x86_64.exe` with the same commands. `run` and `stop
 
 By default LLG routes **CS2** and **Firefox**. Everything else goes **Direct** (normal internet).
 
-Use the **Applications** section in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Stop LLG first so the controls are editable. (Windows system-directory processes are hidden; executable names include `.exe`.)
+Use the **Applications** tab in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Changes can be made while LLG is running; click **Restart LLG** in the footer to apply them or **Revert changes** to undo them. (Windows system-directory processes are hidden; executable names include `.exe`.)
 
 **Quick test:** open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If it shows your VPS IP, LLG is working. A non-listed app shows your normal ISP IP.
 

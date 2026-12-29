@@ -708,6 +708,7 @@ impl eframe::App for LlgApp {
         self.poll_worker();
         self.poll_engine_state(&ctx);
         self.poll_traffic();
+        self.show_engine_footer(ui, &ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("LossLessGaming");
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");
@@ -777,6 +778,70 @@ impl eframe::App for LlgApp {
 }
 
 impl LlgApp {
+    fn show_engine_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let ready = self.deps_ready();
+        let running = self.engine_status.running;
+        let drifted = config_drifted(running, self.applied_config.as_ref(), &self.settings);
+        let mut start_clicked = false;
+        let mut stop_clicked = false;
+        let mut restart_clicked = false;
+        let mut revert_clicked = false;
+        egui::Panel::bottom("engine_footer").show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        start_engine_enabled(self.busy, ready, running),
+                        egui::Button::new("Start LLG"),
+                    )
+                    .clicked()
+                {
+                    start_clicked = true;
+                }
+                if ui
+                    .add_enabled(
+                        stop_engine_enabled(self.busy, running),
+                        egui::Button::new("Stop LLG"),
+                    )
+                    .clicked()
+                {
+                    stop_clicked = true;
+                }
+                if ui
+                    .add_enabled(
+                        restart_engine_enabled(self.busy, ready, running, drifted),
+                        egui::Button::new("Restart LLG"),
+                    )
+                    .clicked()
+                {
+                    restart_clicked = true;
+                }
+                if ui
+                    .add_enabled(
+                        revert_changes_enabled(self.busy, running, drifted),
+                        egui::Button::new("Revert changes"),
+                    )
+                    .clicked()
+                {
+                    revert_clicked = true;
+                }
+            });
+            ui.add_space(6.0);
+        });
+        if start_clicked {
+            self.start_worker(Action::StartEngine, ctx);
+        }
+        if stop_clicked {
+            self.start_worker(Action::StopEngine, ctx);
+        }
+        if restart_clicked {
+            self.start_worker(Action::RestartEngine, ctx);
+        }
+        if revert_clicked {
+            self.start_worker(Action::RevertConfig, ctx);
+        }
+    }
+
     fn show_config_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.group(|ui| {
             ui.heading("Dependencies");
@@ -926,7 +991,7 @@ impl LlgApp {
             if let Some(hint) = config_hint(self.config.is_some()) {
                 ui.label(hint);
             } else if self.engine_status.running {
-                ui.label("Stop LLG to change tiers and applications.");
+                ui.label("Changes apply after restarting LLG.");
             }
             if let Some(selection) = requested_tier {
                 self.start_worker(Action::SetTier(selection), ctx);
@@ -943,34 +1008,6 @@ impl LlgApp {
             let ready = self.deps_ready();
             if !ready {
                 ui.label("Install dependencies before starting LLG.");
-            }
-            let mut start_clicked = false;
-            let mut stop_clicked = false;
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        start_engine_enabled(self.busy, ready, self.engine_status.running),
-                        egui::Button::new("Start LLG"),
-                    )
-                    .clicked()
-                {
-                    start_clicked = true;
-                }
-                if ui
-                    .add_enabled(
-                        stop_engine_enabled(self.busy, self.engine_status.running),
-                        egui::Button::new("Stop LLG"),
-                    )
-                    .clicked()
-                {
-                    stop_clicked = true;
-                }
-            });
-            if start_clicked {
-                self.start_worker(Action::StartEngine, ctx);
-            }
-            if stop_clicked {
-                self.start_worker(Action::StopEngine, ctx);
             }
             for note in &self.prereq_notes {
                 ui.label(egui::RichText::new(note).small());
@@ -1053,7 +1090,7 @@ impl LlgApp {
             if let Some(hint) = config_hint(self.config.is_some()) {
                 ui.label(hint);
             } else if self.engine_status.running {
-                ui.label("Stop LLG to change tiers and applications.");
+                ui.label("Changes apply after restarting LLG.");
             }
         });
     }
@@ -1197,7 +1234,7 @@ impl LlgApp {
                         if duplicate {
                             ui.label("That application is already routed.");
                         } else if !can_edit {
-                            ui.label("Stop LLG before adding applications.");
+                            ui.label("Wait for the current operation to finish.");
                         }
                     }
                     None => {

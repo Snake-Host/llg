@@ -15,7 +15,7 @@ LLG on Windows is a small native graphical app (with a CLI fallback) that manage
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies `speederv2` and `sing-box` into `%LOCALAPPDATA%\LLG\deps\`, and downloads/verifies/installs the official WireGuard for Windows MSI if `C:\Program Files\WireGuard\wireguard.exe` is missing. LLG also adds scoped Windows Firewall inbound allow rules for its own installed executables (`speederv2.exe`, `sing-box.exe`) and WireGuard's `wireguard.exe`, so first starts do not prompt. The rules match the exact executable paths; LLG does not disable Windows Firewall.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. Your app list and tier are preserved; the config is copied to LLG's data directory and `client\windows\sing-box.json` is regenerated on start.
 4. The GUI has **Config** (default), **Applications**, and **Traffic** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`; default `C0-S1` = `C0` / `T1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox).
-5. Click **Start LLG** on the **Config** tab. LLG ensures the `llg-wg` kernel WireGuard tunnel service is running (configured with Manual startup so it does not auto-start on reboot), then starts `speederv2` and `sing-box`. The generated kernel config points WireGuard at the local `speederv2` listener, which forwards FEC traffic to your VPS.
+5. Click **Start LLG** in the shared footer. LLG ensures the `llg-wg` kernel WireGuard tunnel service is running (configured with Manual startup so it does not auto-start on reboot), then starts `speederv2` and `sing-box`. The generated kernel config points WireGuard at the local `speederv2` listener, which forwards FEC traffic to your VPS.
 6. Open CS2, Firefox, or another routed app. Use the **Traffic** tab for live rates. Click **Stop LLG** in the LLG window to stop `sing-box` and `speederv2` and remove the `llg-wg` tunnel service.
 
 > **Administrator note:** The executable manifest stays `asInvoker` for launch flexibility, and LLG self-elevates via UAC for GUI, `setup`, `run`, and `stop`. `status` and `diagnostics export` are read-only and do not request elevation.
@@ -27,7 +27,7 @@ Two dropdowns under **Routing tier** pick the profile:
 - **Client (upload)** — `C0..C7` (FEC upload tier)
 - **Server (download)** — `T0..T7` (`T1` means download tier `S1`; `Ty` selects VPS UDP port `33820 + y`)
 
-The summary line shows the resulting profile (for example `C0-S1`). Selecting a tier saves `client\config\llg-settings.json`; the next **Start LLG** uses it. Tier changes require LLG to be stopped.
+The summary line shows the resulting profile (for example `C0-S1`). Selecting a tier saves `client\config\llg-settings.json`; the next **Start LLG** uses it. Tier changes can be made while LLG is running; the footer shows **Restart LLG** and **Revert changes** while the saved tier differs from the running tier.
 
 ## Applications
 
@@ -39,7 +39,7 @@ The **Applications** tab lists the apps routed through LLG (by default CS2 and F
 2. Choose **Match by**: **Program name** (default; matches the `.exe` wherever installed) or **Exact path**.
 3. Check the preview and click **Add**.
 
-Apps are stored in `client\config\llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. Controls are disabled with a **Stop LLG** hint while LLG is running.
+Apps are stored in `client\config\llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. App changes can be made while LLG is running; use **Restart LLG** in the footer to apply them or **Revert changes** to restore the running app list.
 
 ## Traffic
 
@@ -66,7 +66,7 @@ Old files from earlier LLG versions (routing-profile databases, old scripts, or 
 
 ## Starting and stopping
 
-The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows child processes are placed in a Job object with kill-on-close so they stop if the supervisor exits, and the `llg-wg` service is registered with Manual startup.
+The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows child processes are placed in a Job object with kill-on-close so they stop if the supervisor exits, and the `llg-wg` service is registered with Manual startup. The shared footer is visible on every tab and contains **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes**; Restart and Revert are enabled only while running with tier/app drift and are disabled again when the saved settings match the running ones or via **Revert changes**.
 
 - **Start LLG** loads settings and `wireguard.conf`, generates and validates `sing-box.json` with `sing-box check`, ensures the component firewall rules, starts `speederv2`, prepares/starts the `llg-wg` kernel tunnel service, and starts `sing-box`. Each stage is timed and logged (`load`, `sing-box check`, `firewall`, `speederv2`, `tunnel`, `sing-box`). If any stage fails, previously started components and the tunnel are cleaned up and the error includes the log folder.
 - **Stop LLG** stops `sing-box`, stops and uninstalls the `llg-wg` tunnel service, and stops `speederv2` with bounded waits, verifying process and service identities before acting. Closing the GUI window also stops the engine.
@@ -79,7 +79,7 @@ The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows chi
 - **Check for updates** fetches the latest pinned runtime manifest and downloads only changed components (every artifact is SHA-256 verified; WireGuard MSI verified too). The previous version keeps working if a download or hash check fails.
 - **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
-If LLG is running, import/reset/tier/app changes stay disabled or are refused with a message telling you to stop LLG first.
+Tier, app, and **Reset to defaults** changes can be made while LLG is running; use **Restart LLG** to apply them or **Revert changes** to restore the running tier and app list. Importing a WireGuard config still requires LLG to be stopped and is refused with a message telling you to stop LLG first.
 
 ## CLI fallback (advanced)
 
