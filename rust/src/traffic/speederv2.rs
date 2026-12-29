@@ -8,7 +8,7 @@ pub(crate) struct Speederv2Counters {
     pub(crate) download_after_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Speederv2Rates {
     pub(crate) upload_before: f64,
     pub(crate) upload_after: f64,
