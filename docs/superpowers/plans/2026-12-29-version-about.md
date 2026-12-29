@@ -122,7 +122,7 @@ git commit -m "Show version in GUI and add About tab"
 
 ---
 
-### Task 2: Docs, final v0.2.3 tests, and complete release
+### Task 2: Docs, v0.2.3-rc.2 tests, and release candidate
 
 **Files:**
 - Modify: `README.md`
@@ -134,7 +134,7 @@ git commit -m "Show version in GUI and add About tab"
 
 **Interfaces:**
 - Consumes: Task 1 GUI/CLI version display and About tab.
-- Produces: final `v0.2.3` tag/release and refreshed runtime manifests.
+- Produces: `v0.2.3-rc.2` tag/prerelease and refreshed runtime manifests.
 
 - [ ] **Step 1: Update and commit documentation for version display and About tab.**
 
