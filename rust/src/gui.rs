@@ -613,16 +613,17 @@ fn should_poll_traffic(last: Option<Instant>, now: Instant) -> bool {
         .unwrap_or(true)
 }
 
-fn format_rate(rate: f64) -> String {
-    if !rate.is_finite() || rate < 0.0 {
-        return "0 B/s".to_string();
+fn format_rate(bytes_per_second: f64) -> String {
+    if !bytes_per_second.is_finite() || bytes_per_second < 0.0 {
+        return "0 bit/s".to_string();
     }
-    if rate < 1024.0 {
-        format!("{} B/s", rate as u64)
-    } else if rate < 1024.0 * 1024.0 {
-        format!("{:.1} KiB/s", rate / 1024.0)
+    let bits_per_second = bytes_per_second * 8.0;
+    if bits_per_second < 1000.0 {
+        format!("{} bit/s", bits_per_second as u64)
+    } else if bits_per_second < 1_000_000.0 {
+        format!("{:.1} kbit/s", bits_per_second / 1000.0)
     } else {
-        format!("{:.2} MiB/s", rate / (1024.0 * 1024.0))
+        format!("{:.2} Mbit/s", bits_per_second / 1_000_000.0)
     }
 }
 
@@ -1362,15 +1363,16 @@ mod tests {
 
     #[test]
     fn formats_traffic_rates_and_missing_values() {
-        assert_eq!(format_rate(0.0), "0 B/s");
-        assert_eq!(format_rate(-5.0), "0 B/s");
-        assert_eq!(format_rate(1023.0), "1023 B/s");
-        assert_eq!(format_rate(1024.0), "1.0 KiB/s");
-        assert_eq!(format_rate(1536.0), "1.5 KiB/s");
-        assert_eq!(format_rate(1024.0 * 1024.0), "1.00 MiB/s");
-        assert_eq!(format_rate(1.5 * 1024.0 * 1024.0), "1.50 MiB/s");
+        assert_eq!(format_rate(0.0), "0 bit/s");
+        assert_eq!(format_rate(-5.0), "0 bit/s");
+        assert_eq!(format_rate(124.0), "992 bit/s");
+        assert_eq!(format_rate(125.0), "1.0 kbit/s");
+        assert_eq!(format_rate(1000.0), "8.0 kbit/s");
+        assert_eq!(format_rate(15_625.0), "125.0 kbit/s");
+        assert_eq!(format_rate(125_000.0), "1.00 Mbit/s");
+        assert_eq!(format_rate(1_250_000.0), "10.00 Mbit/s");
         assert_eq!(format_optional_rate(None), "—");
-        assert_eq!(format_optional_rate(Some(0.0)), "0 B/s");
+        assert_eq!(format_optional_rate(Some(0.0)), "0 bit/s");
     }
 
     #[test]
