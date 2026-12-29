@@ -27,7 +27,7 @@ pub(crate) const CLASH_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub(crate) const MAX_CLASH_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Loopback address and bearer secret for the ephemeral Clash API.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct TrafficConfig {
     pub(crate) address: String,
     pub(crate) secret: String,
@@ -226,7 +226,6 @@ pub(crate) struct TrafficMonitor {
     apps: Vec<RoutedApp>,
     speed: Arc<Mutex<Speederv2Meter>>,
     latest: Arc<Mutex<Option<TrafficSnapshot>>>,
-    started: Instant,
     stop: Arc<AtomicBool>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -241,7 +240,6 @@ impl TrafficMonitor {
             config,
             apps,
             speed: Arc::new(Mutex::new(Speederv2Meter::new())),
-            started: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
             handle: Mutex::new(None),
         }
@@ -257,7 +255,7 @@ impl TrafficMonitor {
         let apps = self.apps.clone();
         let speed = Arc::clone(&self.speed);
         let latest = Arc::clone(&self.latest);
-        let started = self.started;
+        let started = Instant::now();
         let stop = Arc::clone(&self.stop);
         *handle = Some(std::thread::spawn(move || {
             collect(config, apps, speed, latest, started, stop);
