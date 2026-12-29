@@ -140,7 +140,8 @@ BEGIN
 END
 "#
     );
-    let _ = fs::write(&rc_path, content);
+    fs::write(&rc_path, content)
+        .unwrap_or_else(|err| panic!("failed to write {}: {err}", rc_path.display()));
     rc_path
 }
 
@@ -170,6 +171,10 @@ fn main() {
         );
         let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION is set");
         let version_rc = write_version_resource(&out_dir, &version);
-        compile_resource_or_warn(&version_rc, &out_dir, &out_dir, "version");
+        let version_resource = compile_resource(&version_rc, &out_dir, &out_dir, "version")
+            .unwrap_or_else(|errors| {
+                panic!("failed to compile Windows version resource: {errors}")
+            });
+        println!("cargo:rustc-link-arg={}", version_resource.display());
     }
 }
