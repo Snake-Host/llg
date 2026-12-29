@@ -348,6 +348,11 @@ impl LlgApp {
         let was_running = self.engine_status.running;
         let is_running = status.running;
         self.engine_status = status;
+        self.applied_config = if self.engine_status.running {
+            self.engine.applied_config()
+        } else {
+            None
+        };
         if was_running != is_running {
             self.traffic = None;
             self.last_traffic_check = None;
@@ -1622,6 +1627,30 @@ mod tests {
         assert_eq!(loaded.tier, applied.tier);
         assert_eq!(loaded.apps, applied.apps);
         assert_eq!(fs::read(layout.wireguard_conf()).unwrap(), wg_before);
+    }
+
+    #[test]
+    fn engine_status_refresh_clears_stale_applied_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let mut app = LlgApp::new(layout, Manifest::embedded().unwrap(), engine);
+        let settings = settings::default_settings();
+        app.settings = settings.clone();
+        app.applied_config = Some(AppliedConfig::from_settings(&settings));
+        app.engine_status.running = true;
+        app.apply_engine_status(EngineStatus {
+            running: true,
+            supervisor_alive: true,
+            children_alive: 0,
+            tunnel_present: true,
+        });
+        assert!(app.applied_config.is_none());
+        assert!(!config_drifted(
+            app.engine_status.running,
+            app.applied_config.as_ref(),
+            &app.settings
+        ));
     }
 
     #[test]

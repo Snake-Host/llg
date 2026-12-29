@@ -1164,10 +1164,21 @@ mod tests {
             Some(crate::settings::AppliedConfig::from_settings(&second))
         );
 
+        let saved_wg = fs::read(layout.wireguard_conf()).unwrap();
         fs::remove_file(layout.wireguard_conf()).unwrap();
         assert!(engine.restart(&Manifest::embedded().unwrap()).is_err());
         assert!(!engine.is_running());
         assert!(engine.applied_config().is_none());
+
+        fs::write(layout.wireguard_conf(), saved_wg).unwrap();
+        let report = engine.start(&Manifest::embedded().unwrap()).unwrap();
+        assert_eq!(report.tier, second.tier);
+        assert!(engine.is_running());
+        assert_eq!(
+            engine.applied_config(),
+            Some(crate::settings::AppliedConfig::from_settings(&second))
+        );
+        engine.stop().unwrap();
     }
 
     fn spawned_speed_pid(calls: &Arc<Mutex<Vec<String>>>) -> u32 {
