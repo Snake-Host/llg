@@ -7,6 +7,7 @@ use crate::platform::{self, ProcessIdentity};
 use crate::settings::{self, Tier};
 use crate::singbox_config::{self, RoutingPlatform};
 use crate::tiers;
+use crate::traffic::{allocate_traffic_config, TrafficMonitor, TrafficSnapshot};
 use crate::wgconfig;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -159,6 +160,7 @@ struct ManagedChild {
 
 struct EngineInner {
     running: Option<Vec<ManagedChild>>,
+    traffic: Option<Arc<TrafficMonitor>>,
 }
 
 pub struct Engine {
@@ -221,11 +223,20 @@ fn acquire_lock(layout: &Layout) -> Result<(PathBuf, u32), String> {
     Err(format!("failed to acquire lock {}", path.display()))
 }
 
-fn capture_child(child: &mut Child, component: &'static str, layout: Layout) {
+fn capture_child(
+    child: &mut Child,
+    component: &'static str,
+    layout: Layout,
+    traffic: Option<Arc<TrafficMonitor>>,
+) {
     if let Some(stdout) = child.stdout.take() {
         let layout = layout.clone();
+        let traffic = traffic.clone();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().flatten() {
+                if let Some(monitor) = &traffic {
+                    monitor.observe_speederv2_line(&line);
+                }
                 logging::log_child_line(&layout, component, false, &line);
             }
         });
@@ -233,6 +244,9 @@ fn capture_child(child: &mut Child, component: &'static str, layout: Layout) {
     if let Some(stderr) = child.stderr.take() {
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().flatten() {
+                if let Some(monitor) = &traffic {
+                    monitor.observe_speederv2_line(&line);
+                }
                 logging::log_child_line(&layout, component, true, &line);
             }
         });
@@ -287,6 +301,9 @@ fn speed_startup_args(layout: &Layout, wg: &wgconfig::WgConfig, tier: Tier) -> R
         "--disable-obscure".to_string(),
         "--mtu".to_string(),
         "1480".to_string(),
+        "--report".to_string(),
+        "1".to_string(),
+        "--disable-color".to_string(),
     ])
 }
 
@@ -366,7 +383,7 @@ impl Engine {
         let engine = Self {
             layout,
             backend,
-            inner: Mutex::new(EngineInner { running: None }),
+            inner: Mutex::new(EngineInner { running: None, traffic: None }),
             runtime_path: runtime,
             lock_path: path,
             lock_pid,
@@ -397,6 +414,9 @@ impl Engine {
             None => false,
         };
         if stale {
+            if let Some(monitor) = inner.traffic.take() {
+                monitor.stop();
+            }
             inner.running.take()
         } else {
             None
@@ -460,12 +480,24 @@ impl Engine {
             } else {
                 RoutingPlatform::LinuxEndpoint
             };
+            let traffic_config = match allocate_traffic_config() {
+                Ok(config) => Some(config),
+                Err(err) => {
+                    let safe = logging::redact_text(&err, &[], &self.layout);
+                    tracing::warn!(error = %safe, "traffic measurement disabled");
+                    None
+                }
+            };
+            if let Some(config) = &traffic_config {
+                logging::register_redaction_secrets(&[config.secret.clone()]);
+            }
             let config_path = stage("config", &mut stages, || {
                 singbox_config::write_singbox_config(
                     &self.layout,
                     routing,
                     &wg,
                     &settings.apps,
+                    traffic_config.as_ref(),
                 )
             })?;
             stage("sing-box check", &mut stages, || {
@@ -475,6 +507,8 @@ impl Engine {
                 let rules = ops::firewall_rules_for_manifest(&self.layout, manifest)?;
                 self.backend.ensure_firewall(&rules)
             })?;
+            let traffic_monitor: Option<Arc<TrafficMonitor>> = traffic_config
+                .map(|config| Arc::new(TrafficMonitor::new(config, settings.apps.clone())));
             let args = speed_startup_args(&self.layout, &wg, settings.tier)?;
             #[allow(unused_mut)]
             let (mut child, identity) = stage("speederv2", &mut stages, || {
@@ -483,7 +517,7 @@ impl Engine {
                     &args,
                     &self.layout.platform_dir,
                 )?;
-                capture_child(&mut child, "speederv2", self.layout.clone());
+                capture_child(&mut child, "speederv2", self.layout.clone(), traffic_monitor.clone());
                 logging::log_component_line(
                     &self.layout,
                     "speederv2",
@@ -515,7 +549,7 @@ impl Engine {
                 let mut child = self
                     .backend
                     .spawn_singbox(&components.sing_box, &config_path)?;
-                capture_child(&mut child, "sing-box", self.layout.clone());
+                capture_child(&mut child, "sing-box", self.layout.clone(), None);
                 logging::log_component_line(
                     &self.layout,
                     "sing-box",
@@ -573,6 +607,10 @@ impl Engine {
                 },
             };
             write_runtime_state(&self.layout, &runtime)?;
+            if let Some(monitor) = &traffic_monitor {
+                monitor.start();
+            }
+            inner.traffic = traffic_monitor;
             inner.running = Some(std::mem::take(&mut started_children));
             #[cfg(target_os = "windows")]
             {
@@ -633,6 +671,9 @@ impl Engine {
     pub fn stop(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().map_err(|_| "engine lock poisoned".to_string())?;
         let children = inner.running.take();
+        if let Some(monitor) = inner.traffic.take() {
+            monitor.stop();
+        }
         self.clear_job();
         let mut first_error: Option<String> = None;
         if let Some(mut children) = children {
@@ -752,6 +793,13 @@ impl Engine {
             children_alive,
             tunnel_present,
         }
+    }
+
+    // Consumed by the Traffic tab (Task 5); staged until the GUI reads it.
+    #[allow(dead_code)]
+    pub(crate) fn traffic_snapshot(&self) -> Option<TrafficSnapshot> {
+        let inner = self.inner.lock().ok()?;
+        inner.traffic.as_ref()?.snapshot()
     }
 }
 
@@ -1023,6 +1071,20 @@ mod tests {
         let speed_call = recorded.iter().find(|c| c.starts_with("spawn_speederv2")).unwrap();
         assert!(speed_call.contains("-f 1:10"), "{speed_call}");
         assert!(speed_call.contains("203.0.113.10:33825"), "{speed_call}");
+        assert!(speed_call.contains("--report 1"), "{speed_call}");
+        assert!(speed_call.contains("--disable-color"), "{speed_call}");
+        let generated: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(layout.platform_dir.join("sing-box.json")).unwrap(),
+        )
+        .unwrap();
+        let controller = generated["experimental"]["clash_api"]["external_controller"]
+            .as_str()
+            .unwrap();
+        assert!(controller.starts_with("127.0.0.1:"), "{controller}");
+        assert_eq!(
+            engine.traffic_snapshot().unwrap().status,
+            crate::traffic::TrafficStatus::Measuring
+        );
         assert!(layout.platform_dir.join("sing-box.json").is_file());
         assert_eq!(report.tier, Tier { client: 3, server: 5 });
         assert_eq!(report.apps, 2);
@@ -1036,6 +1098,7 @@ mod tests {
         assert_eq!(runtime.children.len(), 2);
         assert!(engine.is_running());
         engine.stop().unwrap();
+        assert!(engine.traffic_snapshot().is_none());
         assert!(!engine.is_running());
         assert!(!runtime_path(&layout).exists());
     }
@@ -1193,6 +1256,7 @@ mod tests {
         assert!(recorded.iter().any(|c| c == "stop_tunnel"));
         assert!(!runtime_path(&layout).exists());
         assert!(!engine.is_running());
+        assert!(engine.traffic_snapshot().is_none());
     }
 
     #[test]

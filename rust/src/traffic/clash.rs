@@ -99,6 +99,9 @@ pub(crate) fn match_app_for_platform(
     None
 }
 
+// Platform-agnostic entry point; the collector matches per-platform directly
+// via `match_app_for_platform`. Kept for future callers.
+#[allow(dead_code)]
 pub(crate) fn match_app(process_path: &str, apps: &[RoutedApp]) -> Option<usize> {
     match_app_for_platform(process_path, apps, cfg!(windows))
 }

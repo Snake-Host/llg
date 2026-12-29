@@ -5,10 +5,6 @@
 //! counters. This module combines both into in-memory rate snapshots that the
 //! GUI can read without touching either source directly.
 
-// TODO(Task 4): the engine consumes this module; until then the whole module is
-// staged dead code from the binary's perspective. Remove once wired in.
-#![allow(dead_code)]
-
 mod clash;
 mod speederv2;
 

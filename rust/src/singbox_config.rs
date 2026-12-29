@@ -1,5 +1,6 @@
 use crate::assets::{self, Layout};
 use crate::settings::{AppMatch, RoutedApp};
+use crate::traffic::TrafficConfig;
 use crate::wgconfig::WgConfig;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ pub fn generate_singbox_config(
     platform: RoutingPlatform,
     wg: &WgConfig,
     apps: &[RoutedApp],
+    traffic: Option<&TrafficConfig>,
 ) -> Result<Value, String> {
     if wg.address.is_empty() || wg.address.iter().all(|addr| addr.trim().is_empty()) {
         return Err("WireGuard config has no Address entry".to_string());
@@ -101,6 +103,14 @@ pub fn generate_singbox_config(
             }]);
         }
     }
+    if let Some(traffic) = traffic {
+        config["experimental"] = json!({
+            "clash_api": {
+                "external_controller": traffic.address,
+                "secret": traffic.secret,
+            }
+        });
+    }
     Ok(config)
 }
 
@@ -109,8 +119,9 @@ pub fn write_singbox_config(
     platform: RoutingPlatform,
     wg: &WgConfig,
     apps: &[RoutedApp],
+    traffic: Option<&TrafficConfig>,
 ) -> Result<PathBuf, String> {
-    let config = generate_singbox_config(platform, wg, apps)?;
+    let config = generate_singbox_config(platform, wg, apps, traffic)?;
     let mut text = serde_json::to_string_pretty(&config)
         .map_err(|err| format!("failed to serialize sing-box config: {err}"))?;
     text.push('\n');
@@ -123,6 +134,7 @@ pub fn write_singbox_config(
 mod tests {
     use super::*;
     use crate::settings::{AppMatch, RoutedApp};
+    use crate::traffic::TrafficConfig;
     use crate::wgconfig::WgConfig;
     use std::fs;
 
@@ -163,7 +175,7 @@ mod tests {
 
     #[test]
     fn windows_config_uses_llg_wg_bind_and_process_rules() {
-        let config = generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &apps())
+        let config = generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &apps(), None)
             .unwrap();
         assert_eq!(config["inbounds"][0]["type"], "tun");
         assert_eq!(config["inbounds"][0]["tag"], "tun-in");
@@ -199,7 +211,7 @@ mod tests {
 
     #[test]
     fn linux_config_uses_wireguard_endpoint_to_speederv2() {
-        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps())
+        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None)
             .unwrap();
         assert!(config["outbounds"]
             .as_array()
@@ -230,7 +242,7 @@ mod tests {
     #[test]
     fn empty_apps_has_no_process_rules() {
         let config =
-            generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &[]).unwrap();
+            generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &[], None).unwrap();
         assert_eq!(config["route"]["rules"], serde_json::json!([]));
         assert_eq!(config["route"]["final"], "direct");
         assert!(generate_singbox_config(
@@ -239,7 +251,8 @@ mod tests {
                 private_key: String::new(),
                 ..fixture_wg()
             },
-            &[]
+            &[],
+            None
         )
         .is_err());
     }
@@ -253,6 +266,7 @@ mod tests {
             RoutingPlatform::LinuxEndpoint,
             &fixture_wg(),
             &apps(),
+            None,
         )
         .unwrap();
         assert_eq!(path, layout.platform_dir.join("sing-box.json"));
@@ -268,9 +282,20 @@ mod tests {
             RoutingPlatform::LinuxEndpoint,
             &fixture_wg(),
             &apps(),
+            None,
         )
         .unwrap();
         assert_eq!(second, path);
         assert_eq!(fs::read(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn config_enables_loopback_clash_api_and_omits_it_when_disabled() {
+        let traffic = TrafficConfig { address: "127.0.0.1:19090".into(), secret: "test-secret".into() };
+        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), Some(&traffic)).unwrap();
+        assert_eq!(config["experimental"]["clash_api"]["external_controller"], "127.0.0.1:19090");
+        assert_eq!(config["experimental"]["clash_api"]["secret"], "test-secret");
+        let disabled = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None).unwrap();
+        assert!(disabled.get("experimental").is_none());
     }
 }
