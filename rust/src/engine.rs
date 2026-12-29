@@ -161,6 +161,7 @@ struct ManagedChild {
 struct EngineInner {
     running: Option<Vec<ManagedChild>>,
     traffic: Option<Arc<TrafficMonitor>>,
+    applied: Option<settings::AppliedConfig>,
 }
 
 pub struct Engine {
@@ -383,7 +384,11 @@ impl Engine {
         let engine = Self {
             layout,
             backend,
-            inner: Mutex::new(EngineInner { running: None, traffic: None }),
+            inner: Mutex::new(EngineInner {
+                running: None,
+                traffic: None,
+                applied: None,
+            }),
             runtime_path: runtime,
             lock_path: path,
             lock_pid,
@@ -417,6 +422,7 @@ impl Engine {
             if let Some(monitor) = inner.traffic.take() {
                 monitor.stop();
             }
+            inner.applied = None;
             inner.running.take()
         } else {
             None
@@ -611,6 +617,7 @@ impl Engine {
                 monitor.start();
             }
             inner.traffic = traffic_monitor;
+            inner.applied = Some(settings::AppliedConfig::from_settings(&settings));
             inner.running = Some(std::mem::take(&mut started_children));
             #[cfg(target_os = "windows")]
             {
@@ -670,6 +677,7 @@ impl Engine {
 
     pub fn stop(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().map_err(|_| "engine lock poisoned".to_string())?;
+        inner.applied = None;
         let children = inner.running.take();
         if let Some(monitor) = inner.traffic.take() {
             monitor.stop();
@@ -690,6 +698,21 @@ impl Engine {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    pub fn applied_config(&self) -> Option<settings::AppliedConfig> {
+        let Ok(inner) = self.inner.lock() else {
+            return None;
+        };
+        inner.applied.clone()
+    }
+
+    pub fn restart(&self, manifest: &Manifest) -> Result<StartReport, String> {
+        if !self.is_running() {
+            return Err("LLG is not running.".to_string());
+        }
+        self.stop()?;
+        self.start(manifest)
     }
 
     pub fn is_running(&self) -> bool {
@@ -1059,6 +1082,13 @@ mod tests {
         let engine = Engine::with_backend(layout.clone(), Arc::new(FakeBackend::new(calls.clone())))
             .unwrap();
         let report = engine.start(&Manifest::embedded().unwrap()).unwrap();
+        assert_eq!(
+            engine.applied_config(),
+            Some(crate::settings::AppliedConfig {
+                tier: Tier { client: 3, server: 5 },
+                apps: crate::settings::default_settings().apps,
+            })
+        );
         let recorded = calls.lock().unwrap().clone();
         let pos = |prefix: &str| recorded.iter().position(|c| c.starts_with(prefix)).unwrap();
         assert!(pos("ensure_permissions") < pos("check_singbox"));
@@ -1097,8 +1127,47 @@ mod tests {
         assert!(engine.is_running());
         engine.stop().unwrap();
         assert!(engine.traffic_snapshot().is_none());
+        assert!(engine.applied_config().is_none());
         assert!(!engine.is_running());
         assert!(!runtime_path(&layout).exists());
+    }
+
+    #[test]
+    fn applied_config_tracks_restart_and_clears_on_stop_or_failed_restart() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let engine =
+            Engine::with_backend(layout.clone(), Arc::new(FakeBackend::new(calls))).unwrap();
+        assert!(engine.restart(&Manifest::embedded().unwrap()).is_err());
+
+        let mut first = crate::settings::default_settings();
+        first.tier = Tier { client: 2, server: 3 };
+        save_settings(&layout, &first).unwrap();
+        engine.start(&Manifest::embedded().unwrap()).unwrap();
+
+        let mut second = first.clone();
+        second.tier = Tier { client: 4, server: 6 };
+        second.apps.push(crate::settings::RoutedApp {
+            name: "Dota 2".to_string(),
+            match_kind: crate::settings::AppMatch::ProgramName,
+            value: "dota2".to_string(),
+        });
+        save_settings(&layout, &second).unwrap();
+        assert_eq!(engine.applied_config().unwrap().tier, first.tier);
+
+        let report = engine.restart(&Manifest::embedded().unwrap()).unwrap();
+        assert_eq!(report.tier, second.tier);
+        assert_eq!(report.apps, second.apps.len());
+        assert_eq!(
+            engine.applied_config(),
+            Some(crate::settings::AppliedConfig::from_settings(&second))
+        );
+
+        fs::remove_file(layout.wireguard_conf()).unwrap();
+        assert!(engine.restart(&Manifest::embedded().unwrap()).is_err());
+        assert!(!engine.is_running());
+        assert!(engine.applied_config().is_none());
     }
 
     fn spawned_speed_pid(calls: &Arc<Mutex<Vec<String>>>) -> u32 {
@@ -1179,6 +1248,7 @@ mod tests {
             platform::terminate_process(identity).unwrap();
         }
         assert!(!engine.is_running());
+        assert!(engine.applied_config().is_none());
         let recorded = calls.lock().unwrap().clone();
         assert!(
             recorded.iter().any(|call| call == "stop_tunnel"),
@@ -1255,6 +1325,7 @@ mod tests {
         assert!(!runtime_path(&layout).exists());
         assert!(!engine.is_running());
         assert!(engine.traffic_snapshot().is_none());
+        assert!(engine.applied_config().is_none());
     }
 
     #[test]

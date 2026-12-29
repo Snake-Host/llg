@@ -46,6 +46,30 @@ pub struct Settings {
     pub apps: Vec<RoutedApp>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedConfig {
+    pub tier: Tier,
+    pub apps: Vec<RoutedApp>,
+}
+
+impl AppliedConfig {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            tier: settings.tier,
+            apps: settings.apps.clone(),
+        }
+    }
+
+    pub fn matches(&self, settings: &Settings) -> bool {
+        self.tier == settings.tier && self.apps == settings.apps
+    }
+
+    pub fn apply_to(&self, settings: &mut Settings) {
+        settings.tier = self.tier;
+        settings.apps = self.apps.clone();
+    }
+}
+
 pub fn default_settings() -> Settings {
     let (cs2, firefox) = if cfg!(windows) {
         ("cs2.exe", "firefox.exe")
@@ -240,5 +264,31 @@ mod tests {
         settings.apps[0].value = "cs2".to_string();
         settings.apps.push(settings.apps[0].clone());
         assert!(validate_settings(&settings).unwrap_err().contains("duplicate"));
+    }
+
+    #[test]
+    fn applied_config_matches_and_applies_tier_and_apps_only() {
+        let mut settings = default_settings();
+        settings.tier = Tier { client: 3, server: 5 };
+        settings.apps.push(RoutedApp {
+            name: "RustDesk".to_string(),
+            match_kind: AppMatch::ExactPath,
+            value: "/opt/rustdesk".to_string(),
+        });
+        let applied = AppliedConfig::from_settings(&settings);
+        assert!(applied.matches(&settings));
+        let mut changed = settings.clone();
+        changed.tier = Tier { client: 1, server: 1 };
+        assert!(!applied.matches(&changed));
+        changed = settings.clone();
+        changed.apps.pop();
+        assert!(!applied.matches(&changed));
+        changed.schema = 99;
+        changed.tier = Tier::DEFAULT;
+        changed.apps.clear();
+        applied.apply_to(&mut changed);
+        assert_eq!(changed.schema, 99);
+        assert_eq!(changed.tier, settings.tier);
+        assert_eq!(changed.apps, settings.apps);
     }
 }
