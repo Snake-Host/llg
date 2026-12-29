@@ -44,6 +44,26 @@ enum Tab {
     Config,
     Applications,
     Traffic,
+    About,
+}
+
+fn app_display_name() -> String {
+    format!("LossLessGaming v{}", crate::VERSION)
+}
+
+fn about_lines() -> Vec<String> {
+    vec![
+        format!("LossLessGaming (LLG) v{}", crate::VERSION),
+        format!("Platform: {} / {}", env::consts::OS, env::consts::ARCH),
+        "Routes selected games and apps through your WireGuard + UDPspeeder tunnel."
+            .to_string(),
+        "License: AGPL-3.0-or-later or commercial license.".to_string(),
+        "Runtime components: sing-box, UDPspeeder (speederv2), and WireGuard for Windows."
+            .to_string(),
+        "Third-party notices and license texts are included in the release archive.".to_string(),
+        "Project: https://github.com/Snake-Host/llg".to_string(),
+        "Releases: https://github.com/Snake-Host/llg/releases".to_string(),
+    ]
 }
 
 #[derive(Clone, Debug)]
@@ -715,13 +735,14 @@ impl eframe::App for LlgApp {
         self.poll_traffic();
         self.show_engine_footer(ui, &ctx);
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("LossLessGaming");
+            ui.heading(app_display_name());
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.active_tab, Tab::Config, "Config");
                 ui.selectable_value(&mut self.active_tab, Tab::Applications, "Applications");
                 ui.selectable_value(&mut self.active_tab, Tab::Traffic, "Traffic");
+                ui.selectable_value(&mut self.active_tab, Tab::About, "About");
             });
             ui.add_space(8.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -729,6 +750,7 @@ impl eframe::App for LlgApp {
                     Tab::Config => self.show_config_tab(ui, &ctx),
                     Tab::Applications => self.show_applications_tab(ui, &ctx),
                     Tab::Traffic => self.show_traffic_tab(ui),
+                    Tab::About => self.show_about_tab(ui),
                 }
                 if let Some(message) = &self.message {
                     ui.label(message);
@@ -1156,6 +1178,15 @@ impl LlgApp {
         });
     }
 
+    fn show_about_tab(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.heading("About");
+            for line in about_lines() {
+                ui.label(line);
+            }
+        });
+    }
+
     fn show_add_dialog(&mut self, ctx: &egui::Context) {
         let can_edit = self.can_edit_routing();
         let processes_snapshot = self.process_list.clone();
@@ -1333,8 +1364,9 @@ pub fn run(layout: Layout) -> Result<(), String> {
         ..Default::default()
     };
     let cleanup_layout = layout.clone();
+    let title = app_display_name();
     let result = eframe::run_native(
-        "LossLessGaming",
+        &title,
         options,
         Box::new(move |_cc| Ok(Box::new(LlgApp::new(layout, manifest, engine)))),
     )
@@ -1651,6 +1683,20 @@ mod tests {
             app.applied_config.as_ref(),
             &app.settings
         ));
+    }
+
+    #[test]
+    fn gui_version_title_and_about_lines_include_compile_time_version() {
+        let version = crate::VERSION;
+        assert_eq!(app_display_name(), format!("LossLessGaming v{version}"));
+        let lines = about_lines();
+        assert!(lines.iter().any(|line| line.contains(&format!("v{version}"))));
+        assert!(lines.iter().any(|line| line.contains(env::consts::OS)));
+        assert!(lines.iter().any(|line| line.contains(env::consts::ARCH)));
+        assert!(lines.iter().any(|line| line.contains("AGPL-3.0-or-later")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("github.com/Snake-Host/llg")));
     }
 
     #[test]

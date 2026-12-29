@@ -24,7 +24,11 @@ use crate::engine::Engine;
 use crate::logging::LogLevel;
 use wgconfig::parse_wg_config;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn format_version() -> String {
+    format!("llg {} ({})", VERSION, env::consts::OS)
+}
 
 fn main() {
     #[cfg(target_os = "windows")]
@@ -124,7 +128,7 @@ fn run_cli() -> Result<(), String> {
             return Ok(());
         }
         CliCommand::Version => {
-            println!("llg {} ({})", VERSION, env::consts::OS);
+            println!("{}", format_version());
             return Ok(());
         }
         _ => {}
@@ -206,9 +210,9 @@ fn run_cli() -> Result<(), String> {
     }
 }
 
-fn print_help() {
-    println!(
-        "LossLessGaming (LLG) client
+fn help_text() -> String {
+    format!(
+        "LossLessGaming (LLG) client v{VERSION}
 
 Usage:
   llg                            Open the LLG app (Windows requests Administrator via UAC)
@@ -227,7 +231,11 @@ Windows) into LLG_HOME/deps.
 Environment:
   LLG_HOME          Override LLG's data directory.
   LLG_LOG           Log level: error, warn, info, debug, trace."
-    );
+    )
+}
+
+fn print_help() {
+    println!("{}", help_text());
 }
 
 fn parse_setup_args(args: &[String]) -> Result<Option<String>, String> {
@@ -595,6 +603,22 @@ mod tests {
         assert_eq!(tiers::remote_addr("2001:db8::1", 33820), "[2001:db8::1]:33820");
         assert_eq!(tiers::remote_addr("203.0.113.10", 33820), "203.0.113.10:33820");
         assert_eq!(tiers::remote_addr("[2001:db8::1]", 33820), "[2001:db8::1]:33820");
+    }
+
+    #[test]
+    fn version_and_help_text_include_compile_time_version() {
+        assert_eq!(
+            format_version(),
+            format!("llg {} ({})", env!("CARGO_PKG_VERSION"), env::consts::OS)
+        );
+        let help = help_text();
+        assert!(
+            help.starts_with(&format!(
+                "LossLessGaming (LLG) client v{}",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{help}"
+        );
     }
 }
 
