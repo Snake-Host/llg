@@ -73,6 +73,17 @@ LLG keeps app and tier settings in a small JSON file (`client/config/llg-setting
 
 The GUI process (or `llg run`) is the supervisor. Starting LLG runs timed stages: load settings and config, generate and validate the `sing-box` config, ensure firewall rules, start `speederv2`, prepare the Windows tunnel, and start `sing-box`. Stopping LLG (or closing the supervisor) tears them down in reverse order and removes the `llg-wg` service on Windows. Runtime state records process identities so `llg stop`/`llg status` work safely without a background daemon.
 
+## Live traffic view
+
+The GUI has three tabs: **Config** (default), **Applications**, and **Traffic**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows.
+
+- **Before FEC per app is exact** app payload measured by `sing-box`. LLG enables a loopback-only Clash API (`127.0.0.1` on a per-run ephemeral port) protected by a random per-run bearer secret that is redacted and never logged, and polls its connection counters about every 500 ms.
+- **After FEC per app is estimated** by scaling each app's before-FEC rate by the measured tunnel-wide ratio for that direction (`app_before * tunnel_after / tunnel_before`). It is marked `*` in the GUI, and shows `—` when no ratio exists (for example, when tunnel before rate is zero) rather than showing zero or NaN.
+- **LLG total is exact** and comes from `speederv2 --report 1` cumulative original and FEC byte counters, giving the true tunnel-wide before/after rates. The difference between the LLG total and the app rows is tunnel/FEC overhead and other routed traffic.
+- Rates use actual elapsed time between readings; the GUI refreshes about once per second, and either source is treated as stale after 3 seconds.
+
+Short-lived connections can close between polls and be undercounted in per-app rows, while the exact LLG total still reflects them. Malformed `speederv2` report lines and counter resets are ignored or rebaselined rather than producing negative rates. Measurement failures are non-fatal and never block engine start, stop, or health. All per-app traffic statistics stay in memory only and are cleared when LLG stops; they are not written to settings, logs, or diagnostics.
+
 ## Why only selected apps?
 
 Routing every app through a VPS adds latency and uses your VPS bandwidth. Gaming traffic is what benefits from the fixed route and FEC; normal browsing and downloads are usually fine direct. That is why LLG routes only the apps listed in **Applications** (CS2 and Firefox by default) and sends everything else through the normal default interface.

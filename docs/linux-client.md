@@ -12,8 +12,8 @@ LLG on Linux is a small native graphical app (with a CLI fallback) that manages 
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. If a `wireguard.conf` sits next to the executable, LLG offers to use it.
-4. Optionally choose your **Client (upload)** and **Server (download)** tiers in **Routing tier** and manage routed apps in **Applications** (see below).
-5. Click **Start LLG**. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
+4. The GUI has **Config** (default), **Applications**, and **Traffic** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates.
+5. Click **Start LLG** on the **Config** tab. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
 
 ## Where files live
 
@@ -51,7 +51,7 @@ The GUI process (or `llg run`) is the supervisor. While LLG is running, **Start 
 
 ## Applications
 
-The **Applications** section lists the apps routed through LLG (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
+The **Applications** tab lists the apps routed through LLG (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
 
 **Add application...** opens a dialog where you can:
 
@@ -60,6 +60,10 @@ The **Applications** section lists the apps routed through LLG (by default CS2 a
 3. Check the preview and click **Add**.
 
 Apps are stored in `client/config/llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. Changing apps requires LLG to be stopped.
+
+## Traffic
+
+The **Traffic** tab shows live upload and download rates while LLG is running. Its table lists each configured app plus **Other routed** (routed traffic not matched to a configured app) and **LLG total**, with before-FEC and after-FEC columns. Per-app before-FEC values are exact; after-FEC values marked `*` are estimated from the measured LLG tunnel ratio and show `—` when that ratio is unavailable. **LLG total** is exact and includes tunnel/FEC overhead. When LLG is stopped the tab says to start LLG; after starting it shows **Measuring traffic...** until both sources report, and **Traffic measurement unavailable** if a source fails or becomes stale while LLG keeps running. Traffic statistics stay local and in memory only — they are not saved to disk or included in logs/diagnostics.
 
 ## Updating without wiping your settings
 
