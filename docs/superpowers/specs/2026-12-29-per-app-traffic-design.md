@@ -12,6 +12,7 @@ LLG users choose an FEC tier without seeing what it costs in bandwidth. The goal
 - Show exact LLG tunnel totals before and after FEC, separate from the per-app estimates.
 - Work on Linux and Windows with the existing pinned `sing-box` and `speederv2` binaries; no server changes or additional runtime components.
 - Keep measurement best-effort: a measurement failure must never stop or prevent LLG from starting.
+- Move the Applications list out of the main stack into its own **Applications** tab, leaving the main **LLG** tab focused on setup, connection controls, and live traffic.
 
 ## Non-goals
 
@@ -60,7 +61,14 @@ All live rates are byte deltas divided by actual elapsed seconds between source 
 
 ## User experience
 
-A new **Traffic** group appears in the existing LLG GUI window below the LLG start/stop group:
+The main window gets a tab bar with two tabs:
+
+- **LLG** (default): Dependencies, WireGuard, Routing tier, the LLG start/stop group, the new Traffic group, and the bottom actions (Reset to defaults, diagnostics, Open logs).
+- **Applications**: the routed application list with Remove buttons, Add application..., and the existing stop-LLG-to-edit hint.
+
+The Add application dialog remains a modal window over the active tab. Shared status messages, errors, and the busy spinner are rendered outside the tab contents so feedback from either tab is visible regardless of which tab is selected.
+
+A new **Traffic** group appears on the LLG tab below the LLG start/stop group:
 
 ```text
 Traffic
@@ -113,8 +121,9 @@ LLG total     12.8 KiB/s   141 KiB/s    85.0 KiB/s    938 KiB/s
 
 ### GUI integration
 
+- Add a selected-tab state field to `LlgApp` with **LLG** selected initially, and render the tab bar at the top of the central panel. Render only the selected tab's groups in the scroll area; keep the Applications add dialog and shared message/error/spinner handling outside the per-tab content. Existing application actions and `can_edit_routing` gating stay unchanged.
 - Add traffic snapshot state and a throttled read (about once per second) to `LlgApp`; clear it when the engine stops.
-- Render the Traffic group with an `egui::Grid` in the existing scroll area. Keep formatting and estimate calculations in testable helper functions.
+- Render the Traffic group with an `egui::Grid` in the LLG tab's scroll area. Keep formatting and estimate calculations in testable helper functions.
 - Keep the existing repaint cadence or request repaint at the traffic refresh interval while running; do not spawn per-frame threads.
 
 ### Privacy and failure handling
@@ -135,5 +144,6 @@ LLG total     12.8 KiB/s   141 KiB/s    85.0 KiB/s    938 KiB/s
 - Unit tests cover: `speederv2` report parsing (including malformed lines and counter resets), rate calculation over actual elapsed time, Clash API JSON filtering by `llg-wg`, process-path-to-app matching on both platforms, unmatched bucket handling, after-FEC ratio/estimate behavior including zero totals, and speed formatting.
 - Config tests assert the generated `sing-box` config has loopback-only Clash API settings and the chosen secret.
 - Engine tests assert `speederv2` receives `--report 1` and `--disable-color`, the collector starts only on successful start, and stop/rollback clears it and joins its thread without changing existing stage/failure behavior.
+- GUI behavior confirms LLG is the default tab, Applications actions work from the Applications tab, the Add application dialog stays above the window if the selected tab changes, and shared messages/errors remain visible across tab switches.
 - `cargo test` and the Linux release build pass; existing GUI/CLI/status/diagnostics behavior remains unchanged.
 - Document the Traffic group and the difference between app payload, estimated per-app after-FEC speed, and exact LLG tunnel total in README and the Linux/Windows client guides (and `docs/how-it-works.md` if it helps explain the FEC boundary).
