@@ -64,7 +64,7 @@ Apps are stored in `client/config/llg-settings.json` and become `sing-box` proce
 
 ## About
 
-The **About** tab shows the LLG version, platform/architecture, license summary, runtime component credits, and project/release links. The same version appears in the window title and top heading; `llg --version` and `llg --help` report it in the CLI.
+The **About** tab shows the LLG version, platform/architecture, license summary, runtime component credits, and clickable Project/Releases links that open in the default browser. The same version appears in the window title and top heading; `llg --version` and `llg --help` report it in the CLI.
 
 ## Traffic
 
