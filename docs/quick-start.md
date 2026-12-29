@@ -21,6 +21,8 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 6. Open CS2 or Firefox. Click **Stop LLG** in the footer (or close the window) to stop all LLG components.
 
 > The footer is visible on every tab with **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes**. Tier and app changes can be made while LLG is running; click **Restart LLG** to apply them or **Revert changes** to undo them. Importing a WireGuard config still needs LLG stopped. Settings are saved atomically to `client/config/llg-settings.json`.
+>
+> The GUI has **Config**, **Applications**, **Traffic**, and **About** tabs. The version appears in the window title, heading, and **About** tab, and `--version`/`--help` report it in the CLI.
 
 > **TUN / WireGuard permissions:** LLG checks the installed `sing-box` binary for `CAP_NET_ADMIN`. If it is missing, LLG requests privilege escalation (pkexec, graphical sudo dialog, or terminal sudo prompt) to apply `setcap cap_net_admin=ep` to that exact binary (and checks again after dependency updates). If the prompt is unavailable or cancelled, LLG shows the manual command as a fallback — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
@@ -32,6 +34,8 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 4. Choose your **Client (upload)** / **Server (download)** tiers under **Routing tier** (`C0..C7` / `T0..T7`, default `C0-S1`) and manage routed apps in **Applications**.
 5. Click **Start LLG** in the footer. LLG prepares the `llg-wg` kernel tunnel and starts `speederv2` and `sing-box`; the selected apps follow the tunnel.
 6. Open CS2 or Firefox. Click **Stop LLG** in the footer to stop the components and remove the `llg-wg` tunnel service.
+
+> The same **About** tab and version display are available in the Windows GUI; executable file properties also show the LLG version.
 
 Details: [Windows client](windows-client.md).
 

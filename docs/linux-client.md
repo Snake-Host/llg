@@ -12,7 +12,7 @@ LLG on Linux is a small native graphical app (with a CLI fallback) that manages 
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. If a `wireguard.conf` sits next to the executable, LLG offers to use it.
-4. The GUI has **Config** (default), **Applications**, and **Traffic** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates.
+4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates. The window title, heading, and **About** tab show the LLG version; `llg --version` reports it on the CLI.
 5. Click **Start LLG** in the shared footer. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
 
 ## Where files live
@@ -61,6 +61,10 @@ The **Applications** tab lists the apps routed through LLG (by default CS2 and F
 3. Check the preview and click **Add**.
 
 Apps are stored in `client/config/llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. App changes can be made while LLG is running; use **Restart LLG** in the footer to apply them or **Revert changes** to restore the running app list.
+
+## About
+
+The **About** tab shows the LLG version, platform/architecture, license summary, runtime component credits, and project/release links. The same version appears in the window title and top heading; `llg --version` and `llg --help` report it in the CLI.
 
 ## Traffic
 

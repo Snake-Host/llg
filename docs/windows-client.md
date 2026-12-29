@@ -14,7 +14,7 @@ LLG on Windows is a small native graphical app (with a CLI fallback) that manage
 1. Download `llg-windows-x86_64.exe` and double-click it. Accept the UAC prompt — the LLG GUI opens elevated.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies `speederv2` and `sing-box` into `%LOCALAPPDATA%\LLG\deps\`, and downloads/verifies/installs the official WireGuard for Windows MSI if `C:\Program Files\WireGuard\wireguard.exe` is missing. LLG also adds scoped Windows Firewall inbound allow rules for its own installed executables (`speederv2.exe`, `sing-box.exe`) and WireGuard's `wireguard.exe`, so first starts do not prompt. The rules match the exact executable paths; LLG does not disable Windows Firewall.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. Your app list and tier are preserved; the config is copied to LLG's data directory and `client\windows\sing-box.json` is regenerated on start.
-4. The GUI has **Config** (default), **Applications**, and **Traffic** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`; default `C0-S1` = `C0` / `T1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox).
+4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`; default `C0-S1` = `C0` / `T1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox). The window title, heading, and **About** tab show the LLG version; `llg-windows-x86_64.exe --version` reports it on the CLI.
 5. Click **Start LLG** in the shared footer. LLG ensures the `llg-wg` kernel WireGuard tunnel service is running (configured with Manual startup so it does not auto-start on reboot), then starts `speederv2` and `sing-box`. The generated kernel config points WireGuard at the local `speederv2` listener, which forwards FEC traffic to your VPS.
 6. Open CS2, Firefox, or another routed app. Use the **Traffic** tab for live rates. Click **Stop LLG** in the LLG window to stop `sing-box` and `speederv2` and remove the `llg-wg` tunnel service.
 
@@ -40,6 +40,10 @@ The **Applications** tab lists the apps routed through LLG (by default CS2 and F
 3. Check the preview and click **Add**.
 
 Apps are stored in `client\config\llg-settings.json` and become `sing-box` process rules (`process_name` or `process_path`). Duplicate entries and empty names/values are rejected. App changes can be made while LLG is running; use **Restart LLG** in the footer to apply them or **Revert changes** to restore the running app list.
+
+## About
+
+The **About** tab shows the LLG version, platform/architecture, license summary, runtime component credits, and project/release links. The same version appears in the window title and top heading, and Windows file properties report the executable version; `llg-windows-x86_64.exe --version` and `--help` report it in the CLI.
 
 ## Traffic
 
