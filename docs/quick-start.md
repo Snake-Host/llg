@@ -4,7 +4,7 @@ LLG routes only selected apps (CS2 and Firefox by default) through your own Wire
 
 ![How LLG works](images/how-it-works.png)
 
-You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in this repository — keep it private, it contains your private key. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-rc4-windows-x86_64.exe`); command examples below use short names for brevity.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in this repository — keep it private, it contains your private key. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-windows-x86_64.exe`); command examples below use short names for brevity.
 
 ## Linux (GUI)
 

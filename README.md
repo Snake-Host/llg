@@ -20,7 +20,7 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 
 ## Quick start
 
-You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in the repository. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-rc4-windows-x86_64.exe`); examples below use short names for brevity.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in the repository. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-windows-x86_64.exe`); examples below use short names for brevity.
 
 ### Linux (GUI)
 
