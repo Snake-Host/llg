@@ -11,6 +11,17 @@ ROOT="$(cd .. && pwd)"
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
 
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+if [ -z "$VERSION" ]; then
+    echo "Could not read package version from Cargo.toml" >&2
+    exit 1
+fi
+CORE_VERSION="${VERSION%%[-+]*}"
+VERSION_SUFFIX="${VERSION#"$CORE_VERSION"}"
+ASSET_VERSION="${CORE_VERSION}${VERSION_SUFFIX//./}"
+LINUX_ASSET="llg-${ASSET_VERSION}-linux-x86_64"
+WINDOWS_ASSET="llg-${ASSET_VERSION}-windows-x86_64.exe"
+
 # Strip local build paths from binaries (avoids leaking the builder's username/home).
 HOST_RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=~ --remap-path-prefix=${ROOT}=."
 
@@ -38,7 +49,7 @@ if [ -n "$container_runtime" ]; then
         -e CARGO_TARGET_DIR=/work/rust/target/bookworm \
         -e RUSTFLAGS="--remap-path-prefix=/work=. --remap-path-prefix=/cargo/registry=~/.cargo/registry" \
         "$image" cargo build --release --locked
-    cp target/bookworm/release/llg "$DIST/.llg-linux-x86_64.tmp"
+    cp target/bookworm/release/llg "$DIST/.$LINUX_ASSET.tmp"
 else
     if [ "${LLG_LOCAL_BUILD:-0}" = "1" ]; then
         echo "Building Linux binary against host glibc (LLG_LOCAL_BUILD=1)..." >&2
@@ -47,17 +58,17 @@ else
         echo "This binary may not run on older distributions." >&2
     fi
     RUSTFLAGS="$HOST_RUSTFLAGS" cargo build --release --locked
-    cp target/release/llg "$DIST/.llg-linux-x86_64.tmp"
+    cp target/release/llg "$DIST/.$LINUX_ASSET.tmp"
 fi
-mv -f "$DIST/.llg-linux-x86_64.tmp" "$DIST/llg-linux-x86_64"
-echo "Built $DIST/llg-linux-x86_64"
+mv -f "$DIST/.$LINUX_ASSET.tmp" "$DIST/$LINUX_ASSET"
+echo "Built $DIST/$LINUX_ASSET"
 
 if command -v cargo-xwin >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-msvc'; then
     RUSTFLAGS="${HOST_RUSTFLAGS} -C target-feature=+crt-static -C link-arg=/IGNORE:4099" \
         cargo xwin build --release --locked --target x86_64-pc-windows-msvc
-    cp target/x86_64-pc-windows-msvc/release/llg.exe "$DIST/.llg-windows-x86_64.exe.tmp"
-    mv -f "$DIST/.llg-windows-x86_64.exe.tmp" "$DIST/llg-windows-x86_64.exe"
-    echo "Built $DIST/llg-windows-x86_64.exe"
+    cp target/x86_64-pc-windows-msvc/release/llg.exe "$DIST/.$WINDOWS_ASSET.tmp"
+    mv -f "$DIST/.$WINDOWS_ASSET.tmp" "$DIST/$WINDOWS_ASSET"
+    echo "Built $DIST/$WINDOWS_ASSET"
 else
     echo "Skipping Windows build (install with: rustup target add x86_64-pc-windows-msvc && cargo install cargo-xwin --locked)" >&2
     echo "On Windows, run: cargo build --release" >&2

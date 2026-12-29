@@ -4,10 +4,10 @@ LLG on Linux is a small native graphical app (with a CLI fallback) that manages 
 
 ## First-time setup
 
-1. Download `llg-linux-x86_64` and make it executable:
+1. Download the versioned Linux release asset `llg-<asset-version>-linux-x86_64` and make it executable:
    ```bash
-   chmod +x llg-linux-x86_64
-   ./llg-linux-x86_64
+   chmod +x llg-<asset-version>-linux-x86_64
+   ./llg-<asset-version>-linux-x86_64
    ```
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.

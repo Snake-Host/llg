@@ -13,7 +13,7 @@
 ./rust/build.sh
 ```
 
-This builds the Linux binary as `dist/llg-linux-x86_64` inside `rust:1-bookworm` by default (pulling the image if needed) and, if the Windows target/cargo-xwin are available, cross-builds `dist/llg-windows-x86_64.exe` on the host. Set `LLG_LOCAL_BUILD=1` to build the Linux binary against the host glibc instead (for local testing only). `LLG_LINUX_BUILD_IMAGE` can override the container image.
+This builds the Linux binary as `dist/llg-<asset-version>-linux-x86_64` inside `rust:1-bookworm` by default (pulling the image if needed) and, if the Windows target/cargo-xwin are available, cross-builds `dist/llg-<asset-version>-windows-x86_64.exe` on the host. `<asset-version>` is the Cargo package version with periods removed from the pre-release suffix (for example `0.2.3-rc.4` becomes `0.2.3-rc4`). Set `LLG_LOCAL_BUILD=1` to build the Linux binary against the host glibc instead (for local testing only). `LLG_LINUX_BUILD_IMAGE` can override the container image.
 
 Both Linux and Windows binaries are small: neither embeds `speederv2`, `sing-box`, or other runtime binaries; those (and WireGuard for Windows on Windows) are downloaded/verified at runtime from the pinned platform manifests. The Windows executable manifest stays `asInvoker`; LLG self-elevates via UAC for GUI, `setup`, `run`, and `stop` while `status`/`diagnostics export` remain read-only. The Windows GUI uses `eframe`'s `wgpu` (DX12/WARP) renderer so it also runs on VMs without OpenGL.
 
@@ -58,13 +58,13 @@ Releases are built and published locally (there is no hosted CI workflow):
 3. Build the binaries and checksums:
    ```bash
    ./rust/build.sh
-   (cd dist && sha256sum llg-linux-x86_64 llg-windows-x86_64.exe > SHA256SUMS)
+   (cd dist && sha256sum llg-<asset-version>-linux-x86_64 llg-<asset-version>-windows-x86_64.exe > SHA256SUMS)
    ```
 4. Publish the version release and upload the runtime manifests:
    ```bash
    zip -r -q dist/LLG-licenses.zip LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md licenses
    gh release create vX.Y.Z --verify-tag \
-     dist/llg-linux-x86_64 dist/llg-windows-x86_64.exe dist/SHA256SUMS \
+     dist/llg-<asset-version>-linux-x86_64 dist/llg-<asset-version>-windows-x86_64.exe dist/SHA256SUMS \
      docs/quick-start.md VERSIONS.txt LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_NOTICES.md \
      dist/LLG-licenses.zip --title "LossLessGaming (LLG) vX.Y.Z"
    gh release upload runtime rust/manifests/runtime-manifest.json \

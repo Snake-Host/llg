@@ -11,7 +11,7 @@ LLG on Windows is a small native graphical app (with a CLI fallback) that manage
 
 ## First-time setup
 
-1. Download `llg-windows-x86_64.exe` and double-click it. Accept the UAC prompt — the LLG GUI opens elevated.
+1. Download the versioned Windows release asset `llg-<asset-version>-windows-x86_64.exe` and double-click it. Accept the UAC prompt — the LLG GUI opens elevated. (Examples below use `llg-windows-x86_64.exe` for brevity.)
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies `speederv2` and `sing-box` into `%LOCALAPPDATA%\LLG\deps\`, and downloads/verifies/installs the official WireGuard for Windows MSI if `C:\Program Files\WireGuard\wireguard.exe` is missing. LLG also adds scoped Windows Firewall inbound allow rules for its own installed executables (`speederv2.exe`, `sing-box.exe`) and WireGuard's `wireguard.exe`, so first starts do not prompt. The rules match the exact executable paths; LLG does not disable Windows Firewall.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. Your app list and tier are preserved; the config is copied to LLG's data directory and `client\windows\sing-box.json` is regenerated on start.
 4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`; default `C0-S1` = `C0` / `T1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox). The window title, heading, and **About** tab show the LLG version; `llg-windows-x86_64.exe --version` reports it on the CLI.

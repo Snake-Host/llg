@@ -4,14 +4,14 @@ LLG routes only selected apps (CS2 and Firefox by default) through your own Wire
 
 ![How LLG works](images/how-it-works.png)
 
-You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in this repository — keep it private, it contains your private key.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in this repository — keep it private, it contains your private key. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-rc4-windows-x86_64.exe`); command examples below use short names for brevity.
 
 ## Linux (GUI)
 
-1. Download `llg-linux-x86_64` and make it executable:
+1. Download `llg-<asset-version>-linux-x86_64` and make it executable:
    ```bash
-   chmod +x llg-linux-x86_64
-   ./llg-linux-x86_64
+   chmod +x llg-<asset-version>-linux-x86_64
+   ./llg-<asset-version>-linux-x86_64
    ```
    (Or double-click it from your file manager.)
 2. The LLG window opens. If this is the first run, click **Set up LLG**. LLG downloads and verifies UDPspeeder (`speederv2`) and sing-box into its own folder — internet is needed for this first setup.
@@ -28,7 +28,7 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 
 ## Windows (GUI, requires Administrator)
 
-1. Download `llg-windows-x86_64.exe` and double-click it. Accept the **UAC** prompt — LLG opens elevated (an Administrator account is required).
+1. Download `llg-<asset-version>-windows-x86_64.exe` and double-click it. Accept the **UAC** prompt — LLG opens elevated (an Administrator account is required).
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies UDPspeeder (`speederv2`) and sing-box, installs **WireGuard for Windows** automatically if it is missing, and adds scoped Windows Firewall allow rules for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` so Windows does not prompt on first start. Internet is needed for this first setup.
 3. Click **Import wireguard.conf...** and choose your WireGuard config.
 4. Choose your **Client (upload)** / **Server (download)** tiers under **Routing tier** (`C0..C7` / `T0..T7`, default `C0-S1`) and manage routed apps in **Applications**.

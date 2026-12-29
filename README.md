@@ -20,11 +20,11 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 
 ## Quick start
 
-You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in the repository.
+You need your own WireGuard client config (a `.conf` file; any filename is accepted on import). It is not included in the repository. Release binary assets include the version in their filenames (`llg-<asset-version>-linux-x86_64` / `llg-<asset-version>-windows-x86_64.exe`, for example `llg-0.2.3-rc4-windows-x86_64.exe`); examples below use short names for brevity.
 
 ### Linux (GUI)
 
-1. Download `llg-linux-x86_64` and run it (make it executable with `chmod +x llg-linux-x86_64` if needed).
+1. Download `llg-<asset-version>-linux-x86_64` and run it (make it executable with `chmod +x` if needed).
 2. In the **LossLessGaming** window, click **Set up LLG** to download the portable dependencies, then **Import wireguard.conf...**.
 3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start LLG**. Use **Stop LLG** in the LLG window (or close the window) to stop.
 4. If the tunnel cannot open, LLG checks the required `CAP_NET_ADMIN` capability and requests privilege escalation (pkexec or a graphical/terminal sudo prompt) to grant it to the installed `sing-box` binary; see [Linux client](docs/linux-client.md).
@@ -33,7 +33,7 @@ Step-by-step: [Quick Start guide](docs/quick-start.md) · Details: [Linux client
 
 ### Windows (GUI, requires Administrator)
 
-1. Double-click `llg-windows-x86_64.exe` and accept the UAC prompt (LLG requests Administrator for the GUI).
+1. Double-click `llg-<asset-version>-windows-x86_64.exe` and accept the UAC prompt (LLG requests Administrator for the GUI).
 2. In the **LossLessGaming** window, click **Set up LLG** to download and verify portable dependencies, install WireGuard for Windows if missing, and add component firewall allow rules, then **Import wireguard.conf...**.
 3. Pick your Client/Server tier under **Routing tier**, adjust routed apps in **Applications** if needed, then click **Start LLG** — LLG prepares the `llg-wg` kernel tunnel, `speederv2`, and `sing-box`. Use **Stop LLG** to stop everything and remove the `llg-wg` tunnel service.
 
