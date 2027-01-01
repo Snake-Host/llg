@@ -157,16 +157,36 @@ pub fn version_in_test_line(remote: &str, tested: &str) -> bool {
     remote_parts >= tested_parts
 }
 
-pub fn compatible_remote_manifest(embedded: &Manifest, remote: &Manifest) -> Manifest {
+pub fn compatible_remote_manifest_with_skipped(
+    embedded: &Manifest,
+    remote: &Manifest,
+) -> (Manifest, Vec<String>) {
     let mut filtered = remote.clone();
+    let mut skipped = Vec::new();
     filtered.components.retain(|name, component| {
-        embedded
-            .components
-            .get(name)
-            .map(|tested| version_in_test_line(&component.version, &tested.version))
-            .unwrap_or(false)
+        match embedded.components.get(name) {
+            Some(tested) if version_in_test_line(&component.version, &tested.version) => true,
+            Some(tested) => {
+                skipped.push(format!(
+                    "{name} {} (tested line {})",
+                    component.version, tested.version
+                ));
+                false
+            }
+            None => {
+                skipped.push(format!(
+                    "{name} {} (not in embedded manifest)",
+                    component.version
+                ));
+                false
+            }
+        }
     });
-    filtered
+    (filtered, skipped)
+}
+
+pub fn compatible_remote_manifest(embedded: &Manifest, remote: &Manifest) -> Manifest {
+    compatible_remote_manifest_with_skipped(embedded, remote).0
 }
 
 impl Manifest {
@@ -436,6 +456,14 @@ mod tests {
         );
         let filtered = compatible_remote_manifest(&embedded, &extra);
         assert!(!filtered.components.contains_key("other"));
+
+        let (_, skipped) = compatible_remote_manifest_with_skipped(&embedded, &incompatible);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("speederv2"), "{skipped:?}");
+        assert!(skipped[0].contains("20261203.0"), "{skipped:?}");
+        assert!(skipped[0].contains("20261202.0"), "{skipped:?}");
+        let (_, skipped_extra) = compatible_remote_manifest_with_skipped(&embedded, &extra);
+        assert!(skipped_extra.iter().any(|line| line.contains("other")), "{skipped_extra:?}");
     }
 
 }

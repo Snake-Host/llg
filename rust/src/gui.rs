@@ -105,7 +105,10 @@ pub enum UiEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionOutcome {
     DepsInstalled,
-    DepsUpdated(Vec<String>),
+    DepsUpdated {
+        changed: Vec<String>,
+        skipped: Vec<String>,
+    },
     LlgUpdated,
     EngineStarted(Vec<StageTiming>),
     EngineStopped,
@@ -159,14 +162,25 @@ pub(crate) fn run_action_inner(
             let remote = Manifest::fetch(manifest::REMOTE_MANIFEST_URL).map_err(|err| {
                 format!("Could not check for dependency updates: {err}. Installed components are unchanged.")
             })?;
-            let compatible = manifest::compatible_remote_manifest(manifest, &remote);
+            let (compatible, skipped) =
+                manifest::compatible_remote_manifest_with_skipped(manifest, &remote);
+            for item in &skipped {
+                logging::log_component_line(
+                    layout,
+                    "llg",
+                    &format!("ignored dependency update: {item}"),
+                );
+            }
             if compatible.components.is_empty() {
-                return Ok(ActionOutcome::DepsUpdated(Vec::new()));
+                return Ok(ActionOutcome::DepsUpdated {
+                    changed: Vec::new(),
+                    skipped,
+                });
             }
             let changed = ops::update_dependencies(layout, &compatible, &mut |event| {
                 emit(UiEvent::Install(event))
             })?;
-            Ok(ActionOutcome::DepsUpdated(changed))
+            Ok(ActionOutcome::DepsUpdated { changed, skipped })
         }
         Action::InstallLlgUpdate(info) => {
             let current_exe = env::current_exe()
@@ -174,7 +188,10 @@ pub(crate) fn run_action_inner(
             let prepared = update::prepare_update(&info, &current_exe)?;
             let was_running = engine.is_running();
             if was_running {
-                engine.stop()?;
+                if let Err(err) = engine.stop() {
+                    update::discard_prepared(&prepared);
+                    return Err(err);
+                }
             }
             match update::install_prepared(prepared, &current_exe) {
                 Ok(()) => Ok(ActionOutcome::LlgUpdated),
@@ -655,10 +672,20 @@ impl LlgApp {
         }
         self.message = Some(match outcome {
             ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
-            ActionOutcome::DepsUpdated(changed) if changed.is_empty() => {
+            ActionOutcome::DepsUpdated { changed, skipped }
+                if changed.is_empty() && !skipped.is_empty() =>
+            {
+                format!(
+                    "No compatible dependency updates available (ignored: {}).",
+                    skipped.join(", ")
+                )
+            }
+            ActionOutcome::DepsUpdated { changed, .. } if changed.is_empty() => {
                 "Everything is up to date.".to_string()
             }
-            ActionOutcome::DepsUpdated(changed) => format!("Updated: {}.", changed.join(", ")),
+            ActionOutcome::DepsUpdated { changed, .. } => {
+                format!("Updated: {}.", changed.join(", "))
+            }
             ActionOutcome::LlgUpdated => "LLG updated. Restarting...".to_string(),
             ActionOutcome::EngineStarted(stages) => format!(
                 "LLG started in {} ms.",

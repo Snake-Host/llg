@@ -5,8 +5,8 @@ use crate::deps;
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::env;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -271,6 +271,37 @@ pub fn verify_file_checksum(path: &Path, sums_text: &str, asset_name: &str) -> R
     deps::verify_sha256(path, &expected)
 }
 
+pub fn verify_executable_dir_writable(current_exe: &Path) -> Result<(), String> {
+    let parent = current_exe
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .ok_or_else(|| {
+            format!(
+                "cannot update {} (executable directory is missing)",
+                current_exe.display()
+            )
+        })?;
+    let probe = parent.join(format!(".llg-update-probe-{}", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .map_err(|err| {
+                format!(
+                    "cannot write an update inside {}: {err}",
+                    parent.display()
+                )
+            })?;
+        file.write_all(b"probe")
+            .map_err(|err| format!("cannot write an update inside {}: {err}", parent.display()))?;
+        file.sync_all()
+            .map_err(|err| format!("cannot sync update probe in {}: {err}", parent.display()))
+    })();
+    let _ = fs::remove_file(&probe);
+    result
+}
+
 fn staged_path_for(current_exe: &Path) -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
@@ -304,6 +335,7 @@ pub fn prepare_update_with_fetcher(
 ) -> Result<PreparedUpdate, String> {
     ensure_https(&info.checksums_url)?;
     ensure_https(&info.asset_url)?;
+    verify_executable_dir_writable(current_exe)?;
     let sums_text = fetch_text(&info.checksums_url)?;
     let expected = parse_sha256sums(&sums_text, &info.asset_name)?;
     let staged_path = staged_path_for(current_exe)?;
@@ -339,6 +371,7 @@ pub fn replace_binary(staged: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("staged update is missing: {}", staged.display()));
     }
     fs::rename(staged, target).map_err(|err| {
+        let _ = fs::remove_file(staged);
         format!(
             "failed to replace {} with {}: {err}",
             target.display(),
@@ -347,10 +380,20 @@ pub fn replace_binary(staged: &Path, target: &Path) -> Result<(), String> {
     })
 }
 
+pub fn discard_prepared(prepared: &PreparedUpdate) {
+    let _ = fs::remove_file(&prepared.staged_path);
+}
+
 pub fn install_prepared(prepared: PreparedUpdate, current_exe: &Path) -> Result<(), String> {
-    let identity = crate::platform::process_identity(std::process::id()).ok_or_else(|| {
-        "could not identify the running LLG process for update restart".to_string()
-    })?;
+    let identity = match crate::platform::process_identity(std::process::id()) {
+        Some(identity) => identity,
+        None => {
+            discard_prepared(&prepared);
+            return Err(
+                "could not identify the running LLG process for update restart".to_string(),
+            );
+        }
+    };
     #[cfg(not(target_os = "windows"))]
     {
         replace_binary(&prepared.staged_path, current_exe)?;
@@ -366,15 +409,20 @@ pub fn install_prepared(prepared: PreparedUpdate, current_exe: &Path) -> Result<
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new(&prepared.staged_path)
+        match Command::new(&prepared.staged_path)
             .arg("--apply-update-helper")
             .arg(identity.pid.to_string())
             .arg(identity.start_time.to_string())
             .arg(&identity.name)
             .arg(current_exe)
             .spawn()
-            .map_err(|err| format!("failed to start the LLG update helper: {err}"))?;
-        Ok(())
+        {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                discard_prepared(&prepared);
+                Err(format!("failed to start the LLG update helper: {err}"))
+            }
+        }
     }
 }
 
@@ -402,6 +450,15 @@ pub fn cleanup_update_artifacts(current_exe: &Path) {
         let old = append_suffix(current_exe, ".old");
         if current_exe.is_file() {
             let _ = fs::remove_file(old);
+        }
+        if let Ok(entries) = fs::read_dir(env::temp_dir()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("llg-update-") && name.ends_with(".exe") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
         }
     }
 }
@@ -633,10 +690,91 @@ mod tests {
         let prepared = prepare_update_with_fetcher(&info, &current, &mut fetch_text, &mut fetch_file)
             .unwrap();
         assert_eq!(std::fs::read(&prepared.staged_path).unwrap(), new_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&prepared.staged_path).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        }
         replace_binary(&prepared.staged_path, &current).unwrap();
         assert_eq!(std::fs::read(&current).unwrap(), new_bytes);
         let err = replace_binary(&tmp.path().join("missing"), &current).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(std::fs::read(&current).unwrap(), new_bytes);
+    }
+
+    fn sample_info() -> UpdateInfo {
+        UpdateInfo {
+            version: "0.2.4".to_string(),
+            tag: "v0.2.4".to_string(),
+            release_url: "https://example.invalid/release".to_string(),
+            asset_name: "llg-0.2.4-linux-x86_64".to_string(),
+            asset_url: "https://example.invalid/llg".to_string(),
+            checksums_url: "https://example.invalid/SHA256SUMS".to_string(),
+        }
+    }
+
+    #[test]
+    fn preflight_rejects_missing_executable_directory_before_download() {
+        let tmp = TempDir::new().unwrap();
+        let current = tmp.path().join("missing-dir").join("llg-linux-x86_64");
+        let mut fetch_text_called = false;
+        let mut fetch_text = |_url: &str| {
+            fetch_text_called = true;
+            Ok(String::new())
+        };
+        let mut fetch_file = |_url: &str, _dest: &Path| Ok(());
+        let err = prepare_update_with_fetcher(
+            &sample_info(),
+            &current,
+            &mut fetch_text,
+            &mut fetch_file,
+        )
+        .unwrap_err();
+        assert!(err.contains("missing-dir") || err.contains("directory"), "{err}");
+        assert!(!fetch_text_called);
+        assert!(!tmp.path().join("missing-dir").exists());
+    }
+
+    #[test]
+    fn replace_failure_removes_staged_file_and_leaves_target_intact() {
+        let tmp = TempDir::new().unwrap();
+        let staged = tmp.path().join("staged.bin");
+        std::fs::write(&staged, b"new").unwrap();
+        let target_dir = tmp.path().join("target-dir");
+        std::fs::create_dir(&target_dir).unwrap();
+        assert!(replace_binary(&staged, &target_dir).is_err());
+        assert!(!staged.exists());
+        assert!(target_dir.is_dir());
+    }
+
+    #[test]
+    fn discard_prepared_removes_staged_file() {
+        let tmp = TempDir::new().unwrap();
+        let staged_path = tmp.path().join("staged.bin");
+        std::fs::write(&staged_path, b"new").unwrap();
+        let prepared = PreparedUpdate {
+            info: sample_info(),
+            staged_path: staged_path.clone(),
+        };
+        discard_prepared(&prepared);
+        assert!(!staged_path.exists());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn cleanup_update_artifacts_removes_stale_staged_files() {
+        let tmp = TempDir::new().unwrap();
+        let current = tmp.path().join("llg-linux-x86_64");
+        std::fs::write(&current, b"old").unwrap();
+        let stale = tmp.path().join(".llg-linux-x86_64.update-999");
+        std::fs::write(&stale, b"stale").unwrap();
+        let unrelated = tmp.path().join("other");
+        std::fs::write(&unrelated, b"keep").unwrap();
+        cleanup_update_artifacts(&current);
+        assert!(!stale.exists());
+        assert!(unrelated.exists());
     }
 }
