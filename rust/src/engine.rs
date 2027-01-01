@@ -300,6 +300,7 @@ fn speed_startup_args(layout: &Layout, wg: &wgconfig::WgConfig, tier: Tier) -> R
         "-f".to_string(),
         fec.to_string(),
         "--disable-obscure".to_string(),
+        "--disable-checksum".to_string(),
         "--mtu".to_string(),
         "1480".to_string(),
         "--report".to_string(),
@@ -1101,6 +1102,7 @@ mod tests {
         assert!(speed_call.contains("203.0.113.10:33825"), "{speed_call}");
         assert!(speed_call.contains("--report 1"), "{speed_call}");
         assert!(speed_call.contains("--disable-color"), "{speed_call}");
+        assert!(speed_call.contains("--disable-checksum"), "{speed_call}");
         let generated: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(layout.platform_dir.join("sing-box.json")).unwrap(),
         )
