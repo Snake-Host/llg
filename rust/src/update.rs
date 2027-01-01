@@ -348,19 +348,24 @@ pub fn replace_binary(staged: &Path, target: &Path) -> Result<(), String> {
 }
 
 pub fn install_prepared(prepared: PreparedUpdate, current_exe: &Path) -> Result<(), String> {
+    let identity = crate::platform::process_identity(std::process::id()).ok_or_else(|| {
+        "could not identify the running LLG process for update restart".to_string()
+    })?;
     #[cfg(not(target_os = "windows"))]
     {
         replace_binary(&prepared.staged_path, current_exe)?;
         Command::new(current_exe)
+            .arg("--relaunch-after-exit")
+            .arg(identity.pid.to_string())
+            .arg(identity.start_time.to_string())
+            .arg(&identity.name)
+            .arg(current_exe)
             .spawn()
             .map_err(|err| format!("updated LLG was installed but failed to restart: {err}"))?;
         Ok(())
     }
     #[cfg(target_os = "windows")]
     {
-        let identity = crate::platform::process_identity(std::process::id()).ok_or_else(|| {
-            "could not identify the running LLG process for update restart".to_string()
-        })?;
         Command::new(&prepared.staged_path)
             .arg("--apply-update-helper")
             .arg(identity.pid.to_string())
@@ -401,9 +406,47 @@ pub fn cleanup_update_artifacts(current_exe: &Path) {
     }
 }
 
+fn wait_for_parent_exit(args: &[String]) -> Result<PathBuf, String> {
+    if args.len() != 5 {
+        return Err("invalid update helper arguments".to_string());
+    }
+    let pid = args[1]
+        .parse::<u32>()
+        .map_err(|_| "invalid update helper parent pid".to_string())?;
+    let start_time = args[2]
+        .parse::<u64>()
+        .map_err(|_| "invalid update helper parent start time".to_string())?;
+    let name = args[3].clone();
+    let target = PathBuf::from(&args[4]);
+    let parent = crate::platform::ProcessIdentity {
+        pid,
+        name,
+        start_time,
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while crate::platform::process_alive(&parent) {
+        if std::time::Instant::now() >= deadline {
+            return Err("timed out waiting for the old LLG process to exit".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(target)
+}
+
 #[cfg(not(target_os = "windows"))]
-pub fn maybe_run_update_helper(_args: &[String]) -> Option<Result<(), String>> {
-    None
+pub fn maybe_run_update_helper(args: &[String]) -> Option<Result<(), String>> {
+    match args.first().map(String::as_str) {
+        Some("--relaunch-after-exit") => Some(
+            wait_for_parent_exit(args).and_then(|target| {
+                Command::new(target)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|err| format!("failed to start updated LLG: {err}"))
+            }),
+        ),
+        Some("--apply-update-helper") => None,
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -426,29 +469,7 @@ pub fn maybe_run_update_helper(args: &[String]) -> Option<Result<(), String>> {
 
 #[cfg(target_os = "windows")]
 fn run_update_helper(args: &[String]) -> Result<(), String> {
-    if args.len() != 5 {
-        return Err("invalid --apply-update-helper arguments".to_string());
-    }
-    let pid = args[1]
-        .parse::<u32>()
-        .map_err(|_| "invalid update helper parent pid".to_string())?;
-    let start_time = args[2]
-        .parse::<u64>()
-        .map_err(|_| "invalid update helper parent start time".to_string())?;
-    let name = args[3].clone();
-    let target = PathBuf::from(&args[4]);
-    let parent = crate::platform::ProcessIdentity {
-        pid,
-        name,
-        start_time,
-    };
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while crate::platform::process_alive(&parent) {
-        if std::time::Instant::now() >= deadline {
-            return Err("timed out waiting for the old LLG process to exit".to_string());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let target = wait_for_parent_exit(args)?;
     let old = append_suffix(&target, ".old");
     let _ = fs::remove_file(&old);
     fs::rename(&target, &old)

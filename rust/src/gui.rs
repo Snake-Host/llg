@@ -10,6 +10,7 @@ use crate::ops;
 use crate::platform;
 use crate::settings::{self, AppliedConfig, AppMatch, RoutedApp, Settings, Tier};
 use crate::traffic::{TrafficSnapshot, TrafficStatus};
+use crate::update;
 use crate::wgconfig::WgConfig;
 use eframe::egui;
 use std::env;
@@ -75,6 +76,7 @@ fn about_links() -> [(&'static str, &'static str); 2] {
 pub enum Action {
     InstallMissing,
     UpdateDependencies,
+    InstallLlgUpdate(update::UpdateInfo),
     StartEngine,
     StopEngine,
     RestartEngine,
@@ -104,6 +106,7 @@ pub enum UiEvent {
 pub enum ActionOutcome {
     DepsInstalled,
     DepsUpdated(Vec<String>),
+    LlgUpdated,
     EngineStarted(Vec<StageTiming>),
     EngineStopped,
     EngineRestarted(Vec<StageTiming>),
@@ -164,6 +167,28 @@ pub(crate) fn run_action_inner(
                 emit(UiEvent::Install(event))
             })?;
             Ok(ActionOutcome::DepsUpdated(changed))
+        }
+        Action::InstallLlgUpdate(info) => {
+            let current_exe = env::current_exe()
+                .map_err(|err| format!("cannot locate current executable: {err}"))?;
+            let prepared = update::prepare_update(&info, &current_exe)?;
+            let was_running = engine.is_running();
+            if was_running {
+                engine.stop()?;
+            }
+            match update::install_prepared(prepared, &current_exe) {
+                Ok(()) => Ok(ActionOutcome::LlgUpdated),
+                Err(err) => {
+                    if was_running {
+                        if let Err(restart_err) = engine.start(manifest) {
+                            return Err(format!(
+                                "{err} (also failed to restart LLG: {restart_err})"
+                            ));
+                        }
+                    }
+                    Err(err)
+                }
+            }
         }
         Action::StartEngine => {
             if engine.is_running() {
@@ -286,10 +311,20 @@ struct LlgApp {
     active_tab: Tab,
     traffic: Option<TrafficSnapshot>,
     last_traffic_check: Option<Instant>,
+    available_update: Option<update::UpdateInfo>,
+    update_prompt_dismissed: bool,
+    update_check_started: bool,
+    update_check_rx: Option<mpsc::Receiver<Result<Option<update::UpdateInfo>, String>>>,
+    manual_update_check: bool,
+    close_after_update: bool,
+    about_status: Option<String>,
 }
 
 impl LlgApp {
     fn new(layout: Layout, manifest: Manifest, engine: Arc<Engine>) -> Self {
+        if let Ok(current_exe) = env::current_exe() {
+            update::cleanup_update_artifacts(&current_exe);
+        }
         let sidecar = crate::sidecar_wg_config().ok().filter(|path| path.is_file());
         let suggested_config = if layout.wireguard_conf().is_file() {
             None
@@ -330,6 +365,13 @@ impl LlgApp {
             active_tab: Tab::Config,
             traffic: None,
             last_traffic_check: None,
+            available_update: None,
+            update_prompt_dismissed: false,
+            update_check_started: false,
+            update_check_rx: None,
+            manual_update_check: false,
+            close_after_update: false,
+            about_status: None,
         };
         app.refresh();
         app
@@ -540,16 +582,84 @@ impl LlgApp {
         }
     }
 
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_check_rx.is_some() {
+            self.manual_update_check |= manual;
+            return;
+        }
+        self.manual_update_check = manual;
+        if manual {
+            self.about_status = None;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = update::check_for_update(crate::VERSION);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.update_check_rx = Some(rx);
+    }
+
+    fn poll_update_check(&mut self) {
+        let received = match self.update_check_rx.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("update check stopped unexpectedly".to_string()))
+                }
+            },
+            None => None,
+        };
+        let Some(result) = received else {
+            return;
+        };
+        self.update_check_rx = None;
+        let manual = self.manual_update_check;
+        self.manual_update_check = false;
+        match result {
+            Ok(Some(info)) => {
+                self.available_update = Some(info);
+                self.update_prompt_dismissed = false;
+                if manual {
+                    self.about_status = None;
+                }
+            }
+            Ok(None) => {
+                if manual {
+                    self.about_status = Some("LLG is up to date.".to_string());
+                }
+            }
+            Err(err) => {
+                if manual {
+                    self.error = Some(format!("Could not check for LLG updates: {err}"));
+                } else {
+                    let safe = logging::redact_text(
+                        &format!("LLG update check failed: {err}"),
+                        &[],
+                        &self.layout,
+                    );
+                    tracing::warn!(error = %safe, "LLG update check failed");
+                }
+            }
+        }
+    }
+
     fn finish_outcome(&mut self, outcome: ActionOutcome) {
         self.busy = false;
         self.worker_rx = None;
         self.progress = None;
+        if matches!(outcome, ActionOutcome::LlgUpdated) {
+            self.close_after_update = true;
+        }
         self.message = Some(match outcome {
             ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
             ActionOutcome::DepsUpdated(changed) if changed.is_empty() => {
                 "Everything is up to date.".to_string()
             }
             ActionOutcome::DepsUpdated(changed) => format!("Updated: {}.", changed.join(", ")),
+            ActionOutcome::LlgUpdated => "LLG updated. Restarting...".to_string(),
             ActionOutcome::EngineStarted(stages) => format!(
                 "LLG started in {} ms.",
                 stages.iter().map(|s| s.duration_ms).sum::<u64>()
@@ -734,6 +844,10 @@ fn config_hint(has_config: bool) -> Option<&'static str> {
     }
 }
 
+fn should_show_update_prompt(available: Option<&update::UpdateInfo>, dismissed: bool) -> bool {
+    available.is_some() && !dismissed
+}
+
 impl Drop for LlgApp {
     fn drop(&mut self) {
         let _ = self.engine.stop();
@@ -744,6 +858,11 @@ impl eframe::App for LlgApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_worker();
+        self.poll_update_check();
+        if !self.update_check_started {
+            self.update_check_started = true;
+            self.start_update_check(&ctx, false);
+        }
         self.poll_engine_state(&ctx);
         self.poll_traffic();
         self.show_engine_footer(ui, &ctx);
@@ -763,7 +882,7 @@ impl eframe::App for LlgApp {
                     Tab::Config => self.show_config_tab(ui, &ctx),
                     Tab::Applications => self.show_applications_tab(ui, &ctx),
                     Tab::Traffic => self.show_traffic_tab(ui),
-                    Tab::About => self.show_about_tab(ui),
+                    Tab::About => self.show_about_tab(ui, &ctx),
                 }
                 if let Some(message) = &self.message {
                     ui.label(message);
@@ -808,6 +927,64 @@ impl eframe::App for LlgApp {
             if !open {
                 self.pending_reset_confirmation = false;
             }
+        }
+        if should_show_update_prompt(
+            self.available_update.as_ref(),
+            self.update_prompt_dismissed,
+        ) {
+            if let Some(info) = self.available_update.clone() {
+                let busy = self.busy;
+                let mut open = true;
+                let mut update_now = false;
+                let mut later = false;
+                let mut open_release = false;
+                egui::Window::new("Update available")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .show(&ctx, |ui| {
+                        ui.label(format!(
+                            "LLG v{} is available (you have v{}).",
+                            info.version,
+                            crate::VERSION
+                        ));
+                        ui.label(
+                            "Only the LLG app is replaced. Your WireGuard config, settings, logs, and dependencies are kept.",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Release:");
+                            if ui.link(&info.release_url).clicked() {
+                                open_release = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Update now"))
+                                .clicked()
+                            {
+                                update_now = true;
+                            }
+                            if ui.button("Later").clicked() {
+                                later = true;
+                            }
+                        });
+                    });
+                if open_release {
+                    if let Err(err) = platform::open_url(&info.release_url) {
+                        self.error = Some(err);
+                    }
+                }
+                if later || !open {
+                    self.update_prompt_dismissed = true;
+                }
+                if update_now {
+                    self.update_prompt_dismissed = true;
+                    self.start_worker(Action::InstallLlgUpdate(info), &ctx);
+                }
+            }
+        }
+        if self.close_after_update {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint_after(if self.busy {
             Duration::from_millis(100)
@@ -916,7 +1093,7 @@ impl LlgApp {
                     self.start_worker(Action::InstallMissing, ctx);
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Check for updates"))
+                    .add_enabled(!self.busy, egui::Button::new("Check dependency updates"))
                     .clicked()
                 {
                     self.start_worker(Action::UpdateDependencies, ctx);
@@ -1194,8 +1371,11 @@ impl LlgApp {
         });
     }
 
-    fn show_about_tab(&mut self, ui: &mut egui::Ui) {
+    fn show_about_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut open_url: Option<&'static str> = None;
+        let mut check_updates = false;
+        let about_status = self.about_status.clone();
+        let can_check = !self.busy;
         ui.group(|ui| {
             ui.heading("About");
             for line in about_lines() {
@@ -1209,11 +1389,23 @@ impl LlgApp {
                     }
                 });
             }
+            if ui
+                .add_enabled(can_check, egui::Button::new("Check for LLG updates"))
+                .clicked()
+            {
+                check_updates = true;
+            }
+            if let Some(status) = &about_status {
+                ui.label(status);
+            }
         });
         if let Some(url) = open_url {
             if let Err(err) = platform::open_url(url) {
                 self.error = Some(err);
             }
+        }
+        if check_updates {
+            self.start_update_check(ctx, true);
         }
     }
 
@@ -1751,5 +1943,20 @@ mod tests {
             let err = run_action_inner(action, &layout, &manifest, &engine, &mut |_| {}).unwrap_err();
             assert!(err.contains("not running"), "error was: {err}");
         }
+    }
+
+    #[test]
+    fn update_prompt_only_shows_when_available_and_not_dismissed() {
+        let info = update::UpdateInfo {
+            version: "0.2.4".to_string(),
+            tag: "v0.2.4".to_string(),
+            release_url: "https://example.invalid".to_string(),
+            asset_name: "llg-0.2.4-linux-x86_64".to_string(),
+            asset_url: "https://example.invalid/llg".to_string(),
+            checksums_url: "https://example.invalid/SHA256SUMS".to_string(),
+        };
+        assert!(!should_show_update_prompt(None, false));
+        assert!(should_show_update_prompt(Some(&info), false));
+        assert!(!should_show_update_prompt(Some(&info), true));
     }
 }

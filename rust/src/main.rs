@@ -34,6 +34,17 @@ fn format_version() -> String {
 fn main() {
     #[cfg(target_os = "windows")]
     hide_own_console_if_standalone();
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    if let Some(result) = update::maybe_run_update_helper(&raw_args) {
+        let code = match result {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("llg: {err}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     let code = match run_cli() {
         Ok(()) => 0,
         Err(err) => {
