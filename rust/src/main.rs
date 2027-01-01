@@ -11,6 +11,7 @@ mod settings;
 mod singbox_config;
 mod tiers;
 mod traffic;
+mod update;
 mod wgconfig;
 
 use assets::Layout;
