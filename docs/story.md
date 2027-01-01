@@ -12,4 +12,6 @@ That setup solved the problem for me, but it was fiddly to assemble and share. L
 
 If your evenings look like ours — the connection is fine during the day and falls apart during peak hours for everyone around you — LLG gives you a repeatable way to route just your games through a nearer, cleaner path. You bring a VPS and a WireGuard config; LLG handles the rest.
 
+Important: LLG improves your Internet connection only when the problem is between you and your VPS (your PC/ISP path to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 Ready to try it? See the [Quick Start](quick-start.md), or learn [how it works](how-it-works.md).

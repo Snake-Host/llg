@@ -2,6 +2,8 @@
 
 LLG on Windows is a small native graphical app (with a CLI fallback) that manages everything itself: it downloads and verifies UDPspeeder (`speederv2`) and `sing-box`, installs WireGuard for Windows automatically when missing, imports your `wireguard.conf`, generates a `sing-box` TUN config plus the `llg-wg` kernel WireGuard config, and supervises the components and the `llg-wg` service. No profile database or external scripting runtime is used. All Windows operations use native Win32 APIs and direct process control.
 
+> **Important:** LLG improves your Internet connection only when the problem is between you and your VPS (the path from your PC/ISP to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 ## Requirements
 
 - Windows 10/11 x86_64
@@ -14,7 +16,7 @@ LLG on Windows is a small native graphical app (with a CLI fallback) that manage
 1. Download the versioned Windows release asset `llg-<asset-version>-windows-x86_64.exe` and double-click it. Accept the UAC prompt — the LLG GUI opens elevated. (Examples below use `llg-windows-x86_64.exe` for brevity.)
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads and verifies `speederv2` and `sing-box` into `%LOCALAPPDATA%\LLG\deps\`, and downloads/verifies/installs the official WireGuard for Windows MSI if `C:\Program Files\WireGuard\wireguard.exe` is missing. LLG also adds scoped Windows Firewall inbound allow rules for its own installed executables (`speederv2.exe`, `sing-box.exe`) and WireGuard's `wireguard.exe`, so first starts do not prompt. The rules match the exact executable paths; LLG does not disable Windows Firewall.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. Your app list and tier are preserved; the config is copied to LLG's data directory and `client\windows\sing-box.json` is regenerated on start.
-4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`T0..T7`; default `C0-S1` = `C0` / `T1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox). The window title, heading, and **About** tab show the LLG version; `llg-windows-x86_64.exe --version` reports it on the CLI.
+4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. On **Config**, choose **Client (upload)** (`C0..C7`) and **Server (download)** (`S0..S7`; default `C0-S1` = `C0` / `S1`) under **Routing tier**. On the **Applications** tab, add or remove the routed apps (defaults: CS2 and Firefox). The window title, heading, and **About** tab show the LLG version; `llg-windows-x86_64.exe --version` reports it on the CLI.
 5. Click **Start LLG** in the shared footer. LLG ensures the `llg-wg` kernel WireGuard tunnel service is running (configured with Manual startup so it does not auto-start on reboot), then starts `speederv2` and `sing-box`. The generated kernel config points WireGuard at the local `speederv2` listener, which forwards FEC traffic to your VPS.
 6. Open CS2, Firefox, or another routed app. Use the **Traffic** tab for live rates. Click **Stop LLG** in the LLG window to stop `sing-box` and `speederv2` and remove the `llg-wg` tunnel service.
 
@@ -25,7 +27,7 @@ LLG on Windows is a small native graphical app (with a CLI fallback) that manage
 Two dropdowns under **Routing tier** pick the profile:
 
 - **Client (upload)** — `C0..C7` (FEC upload tier)
-- **Server (download)** — `T0..T7` (`T1` means download tier `S1`; `Ty` selects VPS UDP port `33820 + y`)
+- **Server (download)** — `S0..S7` (`Sy` selects VPS UDP port `33820 + y`)
 
 The summary line shows the resulting profile (for example `C0-S1`). Selecting a tier saves `client\config\llg-settings.json`; the next **Start LLG** uses it. Tier changes can be made while LLG is running; the footer shows **Restart LLG** and **Revert changes** while the saved tier differs from the running tier.
 
@@ -80,7 +82,8 @@ The GUI process (or `llg-windows-x86_64.exe run`) is the supervisor. Windows chi
 ## Updating without wiping your settings
 
 - **Importing a new WireGuard config** (a `.conf` file with any name) validates it and replaces the saved config inside LLG's data directory; the original file is left untouched and no copy is created next to the executable. Your app list and tier are preserved. The generated `sing-box.json`/`llg-wg.conf` are rewritten on the next start. If the config is invalid, nothing is changed.
-- **Check for updates** fetches the latest pinned runtime manifest and downloads only changed components (every artifact is SHA-256 verified; WireGuard MSI verified too). The previous version keeps working if a download or hash check fails.
+- **LLG auto-update** checks GitHub Releases for a newer stable LLG version on GUI startup and asks **Update now** / **Later**. **Later** skips it for that session. **Update now** downloads and verifies the official LLG binary and `SHA256SUMS`, replaces only the LLG executable via a helper process after the old window exits, and restarts LLG; your WireGuard config, settings, logs, and dependencies are kept. If the executable folder is not writable or the check is offline, LLG reports the error and leaves the current binary unchanged. Use **About** > **Check for LLG updates** to check on demand.
+- **Check dependency updates** fetches the independently updated per-platform runtime manifest and downloads only changed components (every artifact is SHA-256 verified; WireGuard MSI verified too). A compatibility guard accepts only versions in the running LLG's tested line with the same all-but-last version parts (for example `sing-box 1.14.11 -> 1.14.12`); `1.15.x` or older versions such as `1.14.10` are ignored until a newer LLG release embeds the new line, and rolling back to the embedded version is allowed. The previous version keeps working if a download or hash check fails.
 - **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
 Tier, app, and **Reset to defaults** changes can be made while LLG is running; use **Restart LLG** to apply them or **Revert changes** to restore the running tier and app list. Importing a WireGuard config still requires LLG to be stopped and is refused with a message telling you to stop LLG first.

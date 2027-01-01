@@ -3,11 +3,11 @@
 LLG uses **FEC (Forward Error Correction)** in `speederv2` to recover from packet loss without waiting for retransmission. Each tier pair is written **`Cx-Sy`**:
 
 - **`Cx` = Upload tier (`C0..C7`)** — your PC → LLG VPS, mapped to `speederv2 -f 1:N`
-- **`Sy` = Download tier (`S0..S7`)** — LLG VPS → your PC, selected as **Server `Ty`** (`T0..T7`) and mapped to VPS UDP port `33820 + y`
+- **`Sy` = Download tier (`S0..S7`)** — LLG VPS → your PC, selected as **Server `Sy`** (`S0..S7`) and mapped to VPS UDP port `33820 + y`
 
-The two directions are **independent**. For example, `C1-S5` means Upload `C1` and Download `S5`; in LLG that is **Client (upload) = `C1`** and **Server (download) = `T5`**.
+The two directions are **independent**. For example, `C1-S5` means Upload `C1` and Download `S5`; in LLG that is **Client (upload) = `C1`** and **Server (download) = `S5`**.
 
-On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download)** = `Ty` (where `Ty` corresponds to `Sy`) in LLG's **Routing tier** dropdowns. **Start LLG** starts `speederv2` with the selected upload FEC and VPS tier port.
+On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download)** = `Sy` in LLG's **Routing tier** dropdowns. **Start LLG** starts `speederv2` with the selected upload FEC and VPS tier port.
 
 `speederv2 -f x:y` means: **send `y` recovery packets for every `x` original packets**. LLG uses `x = 1`, so `1:N` sends **N recovery packets per original packet** — `0` is off, higher `N` adds more protection and more bandwidth.
 
@@ -24,18 +24,18 @@ On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download
 | **C6** | `1:100` | 100 | 101× | Maximum — extreme loss only |
 | **C7** | `1:200` | 200 | 201× | Maximum — extreme loss only |
 
-## Download tiers — `S0..S7` / Server `T0..T7` (LLG VPS → your PC)
+## Download tiers — `S0..S7` / Server `S0..S7` (LLG VPS → your PC)
 
-| Tier | Server selector | VPS UDP port | FEC | Recovery packets per original | Total traffic | Best for |
-|---|---|---|---:|---:|---:|---|
-| **S0** | `T0` | 33820 | `1:0` | 0 | 1× | Off — stable connection, lowest latency/bandwidth |
-| **S1** | `T1` | 33821 | `1:1` | 1 | 2× | Light protection — mild download loss |
-| **S2** | `T2` | 33822 | `1:5` | 5 | 6× | Strong protection — noticeable download loss |
-| **S3** | `T3` | 33823 | `1:10` | 10 | 11× | Very strong — heavy loss, high bandwidth |
-| **S4** | `T4` | 33824 | `1:20` | 20 | 21× | Extreme — severe loss only |
-| **S5** | `T5` | 33825 | `1:50` | 50 | 51× | Extreme — severe loss only |
-| **S6** | `T6` | 33826 | `1:100` | 100 | 101× | Maximum — extreme loss only |
-| **S7** | `T7` | 33827 | `1:200` | 200 | 201× | Maximum — extreme loss only |
+| Tier / Server selector | VPS UDP port | FEC | Recovery packets per original | Total traffic | Best for |
+|---|---|---:|---:|---:|---|
+| **S0** | 33820 | `1:0` | 0 | 1× | Off — stable connection, lowest latency/bandwidth |
+| **S1** | 33821 | `1:1` | 1 | 2× | Light protection — mild download loss |
+| **S2** | 33822 | `1:5` | 5 | 6× | Strong protection — noticeable download loss |
+| **S3** | 33823 | `1:10` | 10 | 11× | Very strong — heavy loss, high bandwidth |
+| **S4** | 33824 | `1:20` | 20 | 21× | Extreme — severe loss only |
+| **S5** | 33825 | `1:50` | 50 | 51× | Extreme — severe loss only |
+| **S6** | 33826 | `1:100` | 100 | 101× | Maximum — extreme loss only |
+| **S7** | 33827 | `1:200` | 200 | 201× | Maximum — extreme loss only |
 
 ## Simple rule of thumb
 
@@ -50,8 +50,8 @@ On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download
 
 | LLG selectors | Upload | Download | Effect |
 |---|---|---|---|
-| `C0` / `T0` | Off | Off | Fastest, no redundancy |
-| `C0` / `T1` | Off | Light | Default; download protected |
-| `C1` / `T0` | Light | Off | Upload protected |
-| `C0` / `T2` | Off | Strong | Only download is lossy |
-| `C2` / `T2` | Strong | Strong | Both directions lossy |
+| `C0` / `S0` | Off | Off | Fastest, no redundancy |
+| `C0` / `S1` | Off | Light | Default; download protected |
+| `C1` / `S0` | Light | Off | Upload protected |
+| `C0` / `S2` | Off | Strong | Only download is lossy |
+| `C2` / `S2` | Strong | Strong | Both directions lossy |

@@ -44,7 +44,11 @@ On Windows, LLG adds scoped inbound allow rules in Windows Firewall for the exac
 
 On both Linux and Windows, LLG downloads pinned dependencies (`speederv2`, `sing-box`) only over HTTPS. Every artifact's **SHA-256** is checked against the pinned manifest before extraction or use; on Windows this includes the official **WireGuard for Windows MSI**, which is executed with `msiexec /i ... /qn /norestart` only after its hash matches. A mismatch is rejected and the previous working version stays installed. HTTPS-only is enforced for redirects when fetching the remote manifest and artifacts.
 
-The platform manifest is embedded in the binary (baseline) and can be refreshed from LLG's GitHub `runtime` release over HTTPS (`runtime-manifest.json` Linux, `runtime-manifest-windows.json` Windows). The remote manifest is validated (schema, HTTPS URLs, safe component names/versions/paths, 64-hex hashes) before any download. Only those components are downloaded.
+The platform manifest is embedded in the binary (baseline) and can be refreshed from LLG's GitHub `runtime` release over HTTPS (`runtime-manifest.json` Linux, `runtime-manifest-windows.json` Windows). The remote manifest is validated (schema, HTTPS URLs, safe component names/versions/paths, 64-hex hashes) before any download, and the compatibility guard only accepts versions in the embedded tested line (for example `1.14.11 -> 1.14.12`; `1.15.0` and older versions are ignored until a newer LLG release embeds the new line). Only those components are downloaded.
+
+LLG self-update downloads only the platform binary and `SHA256SUMS` from LLG's GitHub release over HTTPS, verifies the exact SHA-256, and replaces the executable only after verification and staging succeed. A failed download, checksum, or replacement leaves the current LLG binary and dependencies working. The **Check for LLG updates** action uses the same verification; LLG does not update runtime dependencies during a self-update.
+
+LLG passes `--disable-obscure --disable-checksum` to client `speederv2`. `--disable-checksum` disables UDPspeeder's CRC32 to save CPU and bandwidth; the VPS `speederv2` must also pass `--disable-checksum` or packets are dropped. WireGuard still authenticates and integrity-checks the tunneled traffic, but UDPspeeder itself will not drop packets on its own CRC mismatch.
 
 ## Rotating your WireGuard keys/config
 

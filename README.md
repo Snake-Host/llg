@@ -4,6 +4,8 @@ LLG is a portable **WireGuard + UDPspeeder (FEC)** client that reduces packet lo
 
 It ships a native Rust client for Linux and Windows. The self-hostable VPS server stack (wg-easy + UDPspeeder) lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server).
 
+> **Important:** LLG improves your Internet connection only when the problem is between you and your VPS (the path from your PC/ISP to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE) [![Commercial license available](https://img.shields.io/badge/license-commercial%20available-green.svg)](LICENSE-COMMERCIAL.md)
 
 ![How LLG works](docs/images/how-it-works.png)
@@ -12,10 +14,12 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 
 - Routes only selected apps (CS2 and Firefox by default) through your WireGuard tunnel; everything else stays Direct.
 - Runs the routing engine itself with `sing-box` TUN + process rules, `speederv2` for FEC, and **kernel WireGuard** on Windows (the `llg-wg` tunnel service). On Linux, `sing-box` uses a WireGuard endpoint to the local `speederv2` process.
-- Lets you tune upload (`C0..C7`) and download (`T0..T7`) FEC independently from the GUI — the shared footer has **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes** on every tab. Tier and app edits can be made while running, then applied with **Restart LLG** or undone with **Revert changes**.
+- Lets you tune upload (`C0..C7`) and download (`S0..S7`) FEC independently from the GUI — the shared footer has **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes** on every tab. Tier and app edits can be made while running, then applied with **Restart LLG** or undone with **Revert changes**.
 - Add or remove routed apps from the GUI (running-process picker or browse for executable) on Linux and Windows, matched by **Program name** or **Exact path**.
 - Splits the GUI into **Config** (default), **Applications**, **Traffic**, and **About** tabs. The **Traffic** tab shows live per-app upload/download before FEC, estimated after FEC from the measured tunnel ratio, and exact LLG tunnel totals. The version is shown in the window title, heading, and **About** tab, and by `llg --version`/`llg --help`.
 - Runs from one downloadable binary. The client downloads and verifies portable `speederv2` and `sing-box` into LLG's own folder; Windows also installs WireGuard for Windows and scoped firewall rules automatically. No profile database or external scripting runtime is needed.
+- Checks GitHub Releases for a newer stable LLG version on GUI startup and asks before updating; **Later** skips it for the session. LLG auto-update replaces only the LLG binary and keeps your config, settings, logs, and dependencies. **Check dependency updates** is separate: it fetches the independently updated per-platform runtime manifest and accepts only compatible patch updates in the tested line (for example `sing-box 1.14.11 -> 1.14.12`; `1.15.x` and older versions are ignored until a newer LLG release embeds the new line).
+- Passes `--disable-checksum` to client `speederv2` (alongside `--disable-obscure`) to save CPU/bandwidth; the server-side `speederv2` must also enable `--disable-checksum`.
 - Writes local, redacted per-component rolling logs (`llg.log`, `sing-box.log`, `speederv2.log`, and `wireguard.log` on Windows) and lets you export a diagnostics zip containing `system-report.json` with **Export diagnostics...** or `llg diagnostics export`. Nothing is uploaded automatically.
 
 ## Quick start
@@ -57,7 +61,7 @@ With no arguments, `llg` opens the GUI. On Linux, use the CLI in a headless sess
 Each profile is named `Cx-Sy`, where:
 
 - **`Cx` = upload tier** (`C0` off through `C7` maximum FEC).
-- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected in the **Server (download)** dropdown as `T0..T7`, where `T1` = `S1`).
+- **`Sy` = download tier** (`S0` off through `S7` maximum FEC; selected directly in the **Server (download)** dropdown as `S0..S7`).
 
 Choose both tiers in the GUI's **Routing tier** dropdowns. Start with **C0-S1** (default) or **C0-S0** for the lightest setting. Increase only the direction that has packet loss, one step at a time. Higher tiers multiply traffic and can make latency worse.
 
@@ -77,9 +81,9 @@ Everything lives in markdown under [`docs/`](docs/):
 - [Why LLG exists](docs/story.md) — the origin story (Oran, Algeria evenings, CS2/EFT/PUBG packet loss)
 - [Quick start](docs/quick-start.md) — setup for Linux GUI, Windows, and CLI
 - [How LLG works](docs/how-it-works.md) — traffic flow, components, and why FEC helps
-- [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `T0..T7` tables and guidance
-- [Linux client guide](docs/linux-client.md) — files, tiers/apps, permissions, logs, CLI
-- [Windows client guide](docs/windows-client.md) — GUI flow, Administrator/UAC, WireGuard, files, CLI
+- [UDPspeeder FEC tiers](docs/fec-tiers.md) — `C0..C7` / `S0..S7` tables and guidance
+- [Linux client guide](docs/linux-client.md) — files, tiers/apps, permissions, logs, CLI, updates
+- [Windows client guide](docs/windows-client.md) — GUI flow, Administrator/UAC, WireGuard, files, CLI, updates
 - [Server deployment](https://github.com/Snake-Host/llg-server) — VPS Compose stack (wg-easy + UDPspeeder, separate repo)
 - [Troubleshooting](docs/troubleshooting.md) — common Linux/Windows issues and diagnostics
 - [Security and key rotation](docs/security.md) — secrets, permissions, redaction, verified downloads

@@ -7,6 +7,8 @@ LLG combines two things to make lossy connections playable:
 
 Only the apps you select go through this path. Every other app keeps using your normal internet connection.
 
+> **Important:** LLG improves your Internet connection only when the problem is between you and your VPS (the path from your PC/ISP to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 ## Traffic flow
 
 Windows:
@@ -55,6 +57,7 @@ Game server / internet, with a shorter, cleaner route
 - **Linux** uses `sing-box`'s built-in WireGuard endpoint with a `sing-box` TUN inbound; the endpoint's peer is the local `speederv2` listener.
 - LLG directly generates both the `sing-box` TUN/routing config and the Windows kernel WireGuard config, and supervises `speederv2`, `sing-box`, and the `llg-wg` service itself. There is no profile database or external scripting launcher.
 - On both platforms LLG downloads and verifies only `speederv2` and `sing-box` (plus WireGuard for Windows on Windows) into its own data directory (`~/.local/share/llg` on Linux or `%LOCALAPPDATA%\LLG` on Windows, or `$LLG_HOME`).
+- LLG starts `speederv2` with `--disable-obscure --disable-checksum`. `--disable-checksum` disables UDPspeeder's CRC32 to save CPU and bandwidth; **the VPS `speederv2` must also pass `--disable-checksum`**, otherwise packets are dropped. WireGuard still authenticates and integrity-checks the tunneled traffic.
 
 ## Settings and supervision
 
@@ -76,6 +79,11 @@ The GUI process (or `llg run`) is the supervisor. Starting LLG runs timed stages
 ## Live traffic view
 
 The GUI has four tabs: **Config** (default), **Applications**, **Traffic**, and **About**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows. The window title, heading, and **About** tab show the LLG version.
+
+## Updates
+
+- On GUI startup, LLG checks GitHub Releases for a newer stable LLG version. If one exists, it asks with **Update now** / **Later**; nothing is installed without consent, and **Later** skips it for that session. The update downloads the platform binary and `SHA256SUMS`, verifies the exact SHA-256, replaces only the LLG executable, and restarts LLG. Config, settings, logs, and dependencies are kept.
+- **Check dependency updates** (and the About tab's **Check for LLG updates**) are separate actions. Dependency updates come from the per-platform runtime manifest on the `runtime` release, which is updated independently of LLG releases. A compatibility guard compares remote versions with the manifest embedded in the running LLG: same-line patch/build updates are accepted (`1.14.11 -> 1.14.12`, `20261202.0 -> 20261202.1`), while a newer line such as `1.15.0` or an older `1.14.10` is ignored until a newer LLG release embeds it. Rolling back to the embedded version is allowed.
 
 - **Before FEC per app is exact** app payload measured by `sing-box`. LLG enables a loopback-only Clash API (`127.0.0.1` on a per-run ephemeral port) protected by a random per-run bearer secret that is redacted and never logged, and polls its connection counters about every 500 ms.
 - **After FEC per app is estimated** by scaling each app's before-FEC rate by the measured tunnel-wide ratio for that direction (`app_before * tunnel_after / tunnel_before`). It is marked `*` in the GUI, and shows `—` when no ratio exists (for example, when tunnel before rate is zero) rather than showing zero or NaN.
@@ -100,4 +108,4 @@ LLG writes local JSON-line rolling logs under `<LLG_HOME>/logs`, split by compon
 
 ## The server side
 
-The self-hostable VPS stack lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) with **wg-easy** (WireGuard management UI + kernel WireGuard) and **UDPspeeder** listening on UDP ports `33820`–`33827` for download tiers T0–T7. Direct WireGuard tunnels use UDP `33819`.
+The self-hostable VPS stack lives in [Snake-Host/llg-server](https://github.com/Snake-Host/llg-server) with **wg-easy** (WireGuard management UI + kernel WireGuard) and **UDPspeeder** listening on UDP ports `33820`–`33827` for download tiers S0–S7. Direct WireGuard tunnels use UDP `33819`. The VPS `speederv2` must also pass `--disable-checksum` to match the client.

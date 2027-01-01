@@ -4,6 +4,8 @@
 
 Open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If the `ip=` line shows your VPS IP, LLG is routing correctly. An app not listed in **Applications** will show your normal ISP IP.
 
+> **When LLG can help:** LLG improves your Internet connection only when the problem is between you and your VPS (your PC/ISP path to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 ## Logs and diagnostics
 
 LLG initializes logging before any setup or engine work so startup failures are captured.
@@ -30,10 +32,11 @@ llg run
 **The window does not open**
 Run `llg` from a terminal in your desktop session and read the error. Make sure you are on x86_64 Linux with a working X11/Wayland session. For GUI crashes or blank rendering, check the latest `logs/llg.log`.
 
-**"Set up LLG" or "Check for updates" fails**
+**"Set up LLG" or "Check dependency updates" fails**
 - First run needs internet access to download the pinned dependencies.
 - A failed download or SHA-256 mismatch is reported in the window and logged; click the button again to retry. The previous working version is kept.
-- "Check for updates" fetches the remote `runtime` release manifest over HTTPS; offline it reports that it could not check while **Set up LLG** uses the manifest built into the app.
+- **Check dependency updates** fetches the remote `runtime` release manifest over HTTPS; offline it reports that it could not check while **Set up LLG** uses the manifest built into the app. The compatibility guard ignores versions outside the tested line (for example `1.15.0` or an older `1.14.10`) without changing installed dependencies.
+- LLG update checks run in the background and stay quiet if offline/rate-limited; use **About** > **Check for LLG updates** to check on demand and see errors. If the folder containing the LLG executable is not writable, the update reports an error and leaves the current binary unchanged; move LLG to a writable folder or download the release manually from the GitHub Releases page.
 
 **Start fails / TUN or permission errors (`CAP_NET_ADMIN`)**
 LLG checks the TUN device (`/dev/net/tun`), the current process, and the installed `sing-box` binary for the required `CAP_NET_ADMIN` capability. When it is missing, LLG requests privilege escalation (using `pkexec` if available, otherwise a graphical password dialog or terminal `sudo` prompt) to run `setcap cap_net_admin=ep` on the exact versioned binary; accept the prompt to continue. LLG also performs this check automatically after installing or updating dependencies.
@@ -69,16 +72,17 @@ Higher tiers send many more packets (for example `C3`/`S3` = 11× traffic) and c
 **UAC / "Administrator required" issues**
 GUI, `setup`, `run`, and `stop` request elevation via UAC and need an Administrator account. Accept the UAC prompt with the logged-in administrator account; entering credentials for a different administrator account is not supported. If UAC is declined, nothing is changed. `status` and `diagnostics export` are read-only and do not need admin.
 
-**"Set up LLG" or "Check for updates" fails**
+**"Set up LLG" or "Check dependency updates" fails**
 - First run needs internet access to download `speederv2`, `sing-box`, and the WireGuard MSI.
 - A failed download or SHA-256 mismatch is reported in the window and logged; retry. The previous working version stays installed.
 - If the WireGuard MSI install fails, the error includes the `msiexec` exit code; make sure `msiexec.exe` is available and retry from **Set up LLG**.
+- LLG update checks run in the background and stay quiet if offline/rate-limited; use **About** > **Check for LLG updates** to check on demand and see errors. If the folder containing the LLG executable is not writable, the update reports an error and leaves the current binary unchanged; move LLG to a writable folder or download the release manually from the GitHub Releases page.
 
 **Windows Firewall prompts**
-LLG adds scoped inbound allow rules via the native Windows Firewall API for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` during **Set up LLG**, **Check for updates**, and start (elevated). Rule names start with `LLG <component> (<exe>)`, for example `LLG speederv2 (speederv2.exe)`. Check that the executables exist under `%LOCALAPPDATA%\LLG\deps\` and `C:\Program Files\WireGuard\wireguard.exe` exists. You can remove these rules in Windows Security → Firewall & network protection → Advanced settings.
+LLG adds scoped inbound allow rules via the native Windows Firewall API for `speederv2.exe`, `sing-box.exe`, and WireGuard's `wireguard.exe` during **Set up LLG**, **Check dependency updates**, and start (elevated). Rule names start with `LLG <component> (<exe>)`, for example `LLG speederv2 (speederv2.exe)`. Check that the executables exist under `%LOCALAPPDATA%\LLG\deps\` and `C:\Program Files\WireGuard\wireguard.exe` exists. You can remove these rules in Windows Security → Firewall & network protection → Advanced settings.
 
 **WireGuard for Windows is missing**
-LLG installs WireGuard automatically from the pinned official MSI during **Set up LLG**/**Check for updates**. If installation fails, install [WireGuard for Windows](https://www.wireguard.com/install/) manually once and retry.
+LLG installs WireGuard automatically from the pinned official MSI during **Set up LLG**/**Check dependency updates**. If installation fails, install [WireGuard for Windows](https://www.wireguard.com/install/) manually once and retry.
 
 **Start LLG fails / tunnel service `llg-wg` problem**
 LLG detects the LAN IPv4 address, renders `%LOCALAPPDATA%\LLG\client\windows\llg-wg.conf` from your saved WireGuard config, registers/starts the `llg-wg` kernel tunnel service, and then starts `sing-box`. Errors are shown in the window and logged (each start stage has a duration in the logs); check the WireGuard installation (`C:\Program Files\WireGuard\wireguard.exe`), your `wireguard.conf` (valid PrivateKey/Address/PublicKey/Endpoint), and network adapters. Previously started components are cleaned up if a later stage fails.

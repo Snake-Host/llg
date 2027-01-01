@@ -2,6 +2,8 @@
 
 LLG on Linux is a small native graphical app (with a CLI fallback) that manages everything itself: it downloads and verifies UDPspeeder (`speederv2`) and `sing-box`, imports your `wireguard.conf`, generates a `sing-box` TUN config, and supervises both processes while the connection is active. No profile database or external scripting runtime is used. Setup does **not** need root; when `sing-box` is missing `CAP_NET_ADMIN`, LLG requests privilege escalation via pkexec or a graphical/terminal sudo prompt to apply it.
 
+> **Important:** LLG improves your Internet connection only when the problem is between you and your VPS (the path from your PC/ISP to the VPS). It cannot fix packet loss or latency beyond the VPS, on the game server/destination network, or on your local PC/Wi-Fi/LAN. Keep the VPS close to you to limit added latency.
+
 ## First-time setup
 
 1. Download the versioned Linux release asset `llg-<asset-version>-linux-x86_64` and make it executable:
@@ -36,7 +38,7 @@ Legacy routing-profile databases and files from older client builds are ignored;
 Under **Routing tier**, two dropdowns pick the profile:
 
 - **Client (upload)** — `C0..C7` (FEC upload tier)
-- **Server (download)** — `T0..T7` (`T1` means download tier `S1`; `Ty` selects VPS UDP port `33820 + y`)
+- **Server (download)** — `S0..S7` (`Sy` selects VPS UDP port `33820 + y`)
 
 The summary line shows the resulting profile (for example `Selected profile: C0-S1 — upload C0 (1:0), download S1 (1:1)`). Selecting a tier saves `client/config/llg-settings.json`; the next **Start LLG** uses it. Tier changes can be made while LLG is running; the footer shows **Restart LLG** and **Revert changes** while the saved tier differs from the running tier.
 
@@ -73,7 +75,8 @@ The **Traffic** tab shows live upload and download rates while LLG is running. I
 ## Updating without wiping your settings
 
 - **Importing a new WireGuard config** (a `.conf` file with any name) validates it and copies it into LLG's data directory as the saved config; the original file is left untouched and no copy is created next to the executable. Your app list and tier are preserved. If the config is invalid, nothing is changed.
-- **Check for updates** fetches the latest pinned runtime manifest and downloads only components whose version changed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails. Because dependency paths include the version, re-check the TUN permission guidance after updating `sing-box`.
+- **LLG auto-update** checks GitHub Releases for a newer stable LLG version on GUI startup and asks **Update now** / **Later**. **Later** skips it for that session. **Update now** downloads and verifies the official LLG binary and `SHA256SUMS`, replaces only the LLG executable, and restarts LLG; your WireGuard config, settings, logs, and dependencies are kept. If the executable folder is not writable or the check is offline, LLG reports the error and leaves the current binary unchanged. Use **About** > **Check for LLG updates** to check on demand.
+- **Check dependency updates** fetches the independently updated per-platform runtime manifest and downloads only components whose version changed. A compatibility guard accepts only versions in the running LLG's tested line with the same all-but-last version parts (for example `sing-box 1.14.11 -> 1.14.12`); `1.15.x` or older versions such as `1.14.10` are ignored until a newer LLG release embeds the new line, and rolling back to the embedded version is allowed. Every download is verified with SHA-256 before it is used; the previous version keeps working if a download or hash check fails. Because dependency paths include the version, re-check the TUN permission guidance after updating `sing-box`.
 - **Reset to defaults** asks for confirmation, backs up `llg-settings.json` to `llg-settings.json.backup-<timestamp>`, and writes the default app list and tier (`C0-S1`, CS2, Firefox). Your `wireguard.conf` is kept.
 
 If LLG is running, import/reset/tier/app changes stay disabled or are refused with a message telling you to stop LLG first.
