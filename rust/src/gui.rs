@@ -156,7 +156,11 @@ pub(crate) fn run_action_inner(
             let remote = Manifest::fetch(manifest::REMOTE_MANIFEST_URL).map_err(|err| {
                 format!("Could not check for updates: {err}. Installed components are unchanged.")
             })?;
-            let changed = ops::update_dependencies(layout, &remote, &mut |event| {
+            let compatible = manifest::compatible_remote_manifest(manifest, &remote);
+            if compatible.components.is_empty() {
+                return Ok(ActionOutcome::DepsUpdated(Vec::new()));
+            }
+            let changed = ops::update_dependencies(layout, &compatible, &mut |event| {
                 emit(UiEvent::Install(event))
             })?;
             Ok(ActionOutcome::DepsUpdated(changed))

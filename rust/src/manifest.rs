@@ -124,6 +124,51 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
+fn parse_numeric_version(value: &str) -> Option<Vec<u64>> {
+    let parts: Vec<&str> = value.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|part| {
+            if !part.chars().all(|ch| ch.is_ascii_digit()) {
+                None
+            } else {
+                part.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+pub fn version_in_test_line(remote: &str, tested: &str) -> bool {
+    let Some(remote_parts) = parse_numeric_version(remote) else {
+        return false;
+    };
+    let Some(tested_parts) = parse_numeric_version(tested) else {
+        return false;
+    };
+    if remote_parts.len() != tested_parts.len() {
+        return false;
+    }
+    if remote_parts[..remote_parts.len() - 1] != tested_parts[..tested_parts.len() - 1] {
+        return false;
+    }
+    remote_parts >= tested_parts
+}
+
+pub fn compatible_remote_manifest(embedded: &Manifest, remote: &Manifest) -> Manifest {
+    let mut filtered = remote.clone();
+    filtered.components.retain(|name, component| {
+        embedded
+            .components
+            .get(name)
+            .map(|tested| version_in_test_line(&component.version, &tested.version))
+            .unwrap_or(false)
+    });
+    filtered
+}
+
 impl Manifest {
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let raw: Manifest =
@@ -352,6 +397,45 @@ mod tests {
                 .iter()
                 .all(|url| url.starts_with("https://")));
         }
+    }
+
+    #[test]
+    fn version_in_test_line_accepts_only_same_line_newer_or_embedded() {
+        assert!(version_in_test_line("1.14.12", "1.14.11"));
+        assert!(version_in_test_line("1.14.11", "1.14.11"));
+        assert!(!version_in_test_line("1.15.0", "1.14.11"));
+        assert!(!version_in_test_line("1.14.10", "1.14.11"));
+        assert!(version_in_test_line("20261202.1", "20261202.0"));
+        assert!(!version_in_test_line("20261203.0", "20261202.0"));
+        assert!(!version_in_test_line("1.14.x", "1.14.11"));
+        assert!(!version_in_test_line("", "1.14.11"));
+    }
+
+    #[test]
+    fn compatible_remote_manifest_filters_incompatible_and_unknown_components() {
+        let embedded = Manifest::parse(VALID).unwrap();
+        let remote_text = VALID
+            .replace("\"version\": \"20261202.0\"", "\"version\": \"20261202.1\"");
+        let remote = Manifest::parse(&remote_text).unwrap();
+        let filtered = compatible_remote_manifest(&embedded, &remote);
+        assert_eq!(filtered.components["speederv2"].version, "20261202.1");
+        assert!(!compatible_remote_manifest(&embedded, &embedded).components.is_empty());
+
+        let incompatible = Manifest::parse(
+            &VALID.replace("\"version\": \"20261202.0\"", "\"version\": \"20261203.0\""),
+        )
+        .unwrap();
+        assert!(compatible_remote_manifest(&embedded, &incompatible)
+            .components
+            .is_empty());
+
+        let mut extra = remote.clone();
+        extra.components.insert(
+            "other".to_string(),
+            extra.components["speederv2"].clone(),
+        );
+        let filtered = compatible_remote_manifest(&embedded, &extra);
+        assert!(!filtered.components.contains_key("other"));
     }
 
 }
