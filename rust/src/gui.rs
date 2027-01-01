@@ -722,6 +722,10 @@ fn tier_fec_label(index: u8) -> &'static str {
     LABELS.get(index as usize).copied().unwrap_or("1:0")
 }
 
+fn server_tier_label(server: u8) -> String {
+    format!("S{server}")
+}
+
 fn filter_processes<'a>(
     processes: &'a [platform::RunningProcess],
     query: &str,
@@ -1179,13 +1183,13 @@ impl LlgApp {
                         });
                     ui.label("Server (download):");
                     egui::ComboBox::from_id_salt("server_tier")
-                        .selected_text(format!("T{}", self.settings.tier.server))
+                        .selected_text(server_tier_label(self.settings.tier.server))
                         .show_ui(ui, |ui| {
                             for server in 0..=7u8 {
                                 if ui
                                     .selectable_label(
                                         self.settings.tier.server == server,
-                                        format!("T{server}"),
+                                        server_tier_label(server),
                                     )
                                     .clicked()
                                     && server != self.settings.tier.server
@@ -1958,5 +1962,11 @@ mod tests {
         assert!(!should_show_update_prompt(None, false));
         assert!(should_show_update_prompt(Some(&info), false));
         assert!(!should_show_update_prompt(Some(&info), true));
+    }
+
+    #[test]
+    fn server_tier_labels_use_s_prefix() {
+        assert_eq!(server_tier_label(0), "S0");
+        assert_eq!(server_tier_label(7), "S7");
     }
 }

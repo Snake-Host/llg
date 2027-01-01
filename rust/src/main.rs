@@ -356,7 +356,7 @@ fn run_engine_cli(layout: &Layout) -> Result<(), String> {
         println!("  {}: {} ms ({})", stage.stage, stage.duration_ms, if stage.ok { "ok" } else { "failed" });
     }
     println!(
-        "LLG running C{}-T{} with {} routed app(s). Press Ctrl+C to stop.",
+        "LLG running C{}-S{} with {} routed app(s). Press Ctrl+C to stop.",
         report.tier.client, report.tier.server, report.apps
     );
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -424,7 +424,7 @@ fn print_status(layout: &Layout) -> Result<(), String> {
     match settings::load_settings(layout) {
         Ok(current) => {
             println!("Settings: {}", settings::settings_path(layout).display());
-            println!("Tier: C{} / T{}", current.tier.client, current.tier.server);
+            println!("Tier: C{} / S{}", current.tier.client, current.tier.server);
             println!("Routed applications: {}", current.apps.len());
             for app in &current.apps {
                 let kind = match app.match_kind {

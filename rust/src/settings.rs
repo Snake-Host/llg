@@ -17,7 +17,7 @@ impl Tier {
     pub fn validate(&self) -> Result<(), String> {
         if self.client > 7 || self.server > 7 {
             return Err(format!(
-                "tier out of range: C{} / T{} (expected C0..C7 / T0..T7)",
+                "tier out of range: C{} / S{} (expected C0..C7 / S0..S7)",
                 self.client, self.server
             ));
         }
@@ -254,7 +254,8 @@ mod tests {
         assert!(validate_settings(&settings).unwrap_err().contains("schema"));
         settings.schema = 1;
         settings.tier.client = 8;
-        assert!(validate_settings(&settings).unwrap_err().contains("tier"));
+        let err = validate_settings(&settings).unwrap_err();
+        assert!(err.contains("S0..S7"), "error was: {err}");
         settings.tier = Tier::DEFAULT;
         settings.apps[0].name = "   ".to_string();
         assert!(validate_settings(&settings).unwrap_err().contains("name"));
