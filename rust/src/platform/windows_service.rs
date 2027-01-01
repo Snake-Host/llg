@@ -26,7 +26,7 @@ fn wireguard_exe() -> Result<std::path::PathBuf, String> {
     let path = std::path::PathBuf::from(WIREGUARD_EXE);
     if !path.is_file() {
         return Err(format!(
-            "WireGuard for Windows is not installed ({WIREGUARD_EXE} missing). Run LLG setup or Check for updates."
+            "WireGuard for Windows is not installed ({WIREGUARD_EXE} missing). Run LLG setup or Check dependency updates."
         ));
     }
     Ok(path)
