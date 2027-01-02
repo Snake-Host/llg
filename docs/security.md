@@ -52,7 +52,7 @@ LLG passes `--disable-obscure --disable-checksum` to client `speederv2`. `--disa
 
 ## Benchmarks
 
-The benchmark server on `llg-server` listens publicly on TCP/UDP `5201` (for Direct tests) and is unauthenticated. It is bounded by a server-side limit of 100 Mbps per outer client flow per direction (including FEC/WireGuard overhead) and a `1G` iperf3 safety limit; only open TCP/UDP `5201` on the VPS firewall if you need Direct comparison results. Tunneled benchmark traffic stays inside WireGuard and needs no additional public port. Benchmark results are kept in memory only and are not written to settings, logs, or diagnostics; failed-test log lines are redacted like other LLG logs.
+The benchmark server on `llg-server` is bound only to the WireGuard server address (`10.6.0.1:5201`) and is not published on the host, so only authenticated WireGuard clients can reach it. Keep TCP/UDP `5201` closed on the public cloud firewall; remove any rule opened for the old public endpoint. It is bounded by a server-side limit of 100 Mbps per outer client flow per direction (including FEC/WireGuard overhead) and a `1G` iperf3 safety limit. Benchmark results are kept in memory only and are not written to settings, logs, or diagnostics; failed-test log lines are redacted like other LLG logs.
 
 ## Rotating your WireGuard keys/config
 

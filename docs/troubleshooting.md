@@ -23,9 +23,9 @@ Always review a diagnostics zip before sharing it. See [Security](security.md).
 ## Benchmarks
 
 - **Benchmark support needs `iperf3`** — open **Benchmarks** and click **Set up benchmark support** (or run `llg setup`). Verify the dependency row shows `iperf3 3.22.2` ready.
-- **Cannot benchmark / Run disabled** — import a WireGuard config, start LLG, and make sure `iperf3` is installed. The comparison requires LLG running for the Via LLG path.
-- **Connection refused or timed out on port 5201** — update the VPS to the current `llg-server` stack, confirm `llg-iperf3` is running, and open **TCP 5201 and UDP 5201 inbound** on the VPS cloud firewall for Direct tests. Tunnel tests use the server's WireGuard address (for example `10.6.0.1:5201`) and need no extra public port. A test can fail if another client is using the single `iperf3` server; wait and retry.
-- **Very low Via LLG rates at high tiers** — expected: the server caps each client at 100 Mbps per direction including FEC, and LLG targets 95% of that cap, so `1:N` FEC scales the effective TCP payload rate by `95 ÷ (N + 1)` Mbps. UDP tests use 95% of the slowest measured TCP path per direction, bounded by the UDP max-rate ceiling and tier cap; use a lighter tier or check the effective rates shown in the tab.
+- **Cannot benchmark / Run disabled** — import a WireGuard config, start LLG, make sure `iperf3` is installed, and apply any pending tier changes with **Restart LLG**.
+- **Connection refused or timed out on port 5201** — update the VPS to the current `llg-server` stack, confirm `llg-iperf3` is running, and keep TCP/UDP `5201` closed on the public cloud firewall. Benchmark traffic reaches `10.6.0.1:5201` only through your WireGuard tunnel. A test can fail if another client is using the single `iperf3` server; wait and retry.
+- **Very low tunnel rates at high tiers** — expected: the server caps each client at 100 Mbps per direction including FEC, and LLG targets 95% of that cap, so `1:N` FEC scales the effective TCP payload rate by `95 ÷ (N + 1)` Mbps. UDP tests use 95% of the measured TCP throughput per direction, bounded by the UDP max-rate ceiling and tier cap; use a lighter tier or check the effective rates shown in the tab.
 - **Results show `—`** — that test failed (timeout, busy server, malformed output, or UDP unavailable); check the error lines under the table and the `llg.log` diagnostics. A canceled run discards partial results.
 
 ## Linux

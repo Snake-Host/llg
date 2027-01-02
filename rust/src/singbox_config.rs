@@ -272,11 +272,10 @@ mod tests {
     }
 
     #[test]
-    fn benchmark_tunnel_path_is_hidden_routed_and_direct_path_is_not() {
+    fn benchmark_tunnel_path_is_hidden_routed() {
         let tmp = tempfile::TempDir::new().unwrap();
         let layout = crate::assets::Layout::new(tmp.path().join("home"));
         let tunnel = crate::benchmark::tunnel_exe_path(&layout);
-        let direct = crate::benchmark::direct_exe_path(&layout);
         for platform in [RoutingPlatform::WindowsKernel, RoutingPlatform::LinuxEndpoint] {
             let config =
                 generate_singbox_config(platform, &fixture_wg(), &apps(), None, Some(&tunnel))
@@ -285,7 +284,6 @@ mod tests {
             let path_rule = rules.iter().find(|r| r.get("process_path").is_some()).unwrap();
             let paths = path_rule["process_path"].as_array().unwrap();
             assert!(paths.iter().any(|p| p.as_str() == Some(&tunnel.to_string_lossy())));
-            assert!(!paths.iter().any(|p| p.as_str() == Some(&direct.to_string_lossy())));
             assert_eq!(path_rule["outbound"], "llg-wg");
         }
     }
