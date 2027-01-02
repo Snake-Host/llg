@@ -37,7 +37,7 @@ The **Applications** tab lists the apps routed through LLG (by default CS2 and F
 
 **Add application...** opens a dialog where you can:
 
-1. Pick from the searchable list of currently running programs (use **Refresh** to rescan; Windows system-directory processes are hidden), or click **Browse for executable...** to choose an `.exe`.
+1. Pick from the searchable list of currently running programs (use **Refresh** to rescan; Windows system-directory processes are hidden, except Windows PowerShell), or click **Browse for executable...** to choose an `.exe`.
 2. Choose **Match by**: **Program name** (default; matches the `.exe` wherever installed) or **Exact path**.
 3. Check the preview and click **Add**.
 

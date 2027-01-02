@@ -62,7 +62,7 @@ On Windows, run `llg-windows-x86_64.exe` with the same commands. `run` and `stop
 
 By default LLG routes **CS2** and **Firefox**. Everything else goes **Direct** (normal internet).
 
-Use the **Applications** tab in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Changes can be made while LLG is running; click **Restart LLG** in the footer to apply them or **Revert changes** to undo them. (Windows system-directory processes are hidden; executable names include `.exe`.)
+Use the **Applications** tab in the LLG window on both Linux and Windows. Click **Add application...** and pick a running app or **Browse for executable...**, choose **Program name** or **Exact path**, then click **Add**. Remove any listed app with **Remove**. Changes can be made while LLG is running; click **Restart LLG** in the footer to apply them or **Revert changes** to undo them. (Windows system-directory processes are hidden, except Windows PowerShell; executable names include `.exe`.)
 
 **Quick test:** open Firefox and visit <https://www.cloudflare.com/cdn-cgi/trace>. If it shows your VPS IP, LLG is working. A non-listed app shows your normal ISP IP.
 

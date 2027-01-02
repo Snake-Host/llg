@@ -37,6 +37,10 @@ pub fn collect_running_processes(
     } else {
         format!("{root}\\")
     };
+    let powershell_prefixes = [
+        format!("{root_prefix}system32\\windowspowershell\\"),
+        format!("{root_prefix}syswow64\\windowspowershell\\"),
+    ];
     let mut seen = std::collections::HashSet::new();
     let mut result = Vec::new();
     for process in processes {
@@ -47,7 +51,11 @@ pub fn collect_running_processes(
             continue;
         }
         let normalized = normalize_win_path(path);
-        if normalized.starts_with(&root_prefix) || normalized == root {
+        let under_system_root = normalized.starts_with(&root_prefix) || normalized == root;
+        let windows_powershell = powershell_prefixes
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix));
+        if under_system_root && !windows_powershell {
             continue;
         }
         let key = (process.name.to_ascii_lowercase(), normalized);
@@ -316,6 +324,53 @@ mod tests {
                 RunningProcess {
                     name: "Zeta.exe".to_string(),
                     path: r"C:\Program Files\Zeta\Zeta.exe".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_running_processes_includes_windows_powershell_from_system_root() {
+        let system_root = Path::new(r"C:\Windows");
+        let processes = vec![
+            WinProcessInfo {
+                pid: 1,
+                parent_pid: 0,
+                name: "powershell.exe".to_string(),
+                path: Some(
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string(),
+                ),
+                command_line: None,
+            },
+            WinProcessInfo {
+                pid: 2,
+                parent_pid: 0,
+                name: "svchost.exe".to_string(),
+                path: Some(r"C:\Windows\System32\svchost.exe".to_string()),
+                command_line: None,
+            },
+            WinProcessInfo {
+                pid: 3,
+                parent_pid: 0,
+                name: "powershell.exe".to_string(),
+                path: Some(
+                    r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe".to_string(),
+                ),
+                command_line: None,
+            },
+        ];
+        assert_eq!(
+            collect_running_processes(&processes, system_root),
+            vec![
+                RunningProcess {
+                    name: "powershell.exe".to_string(),
+                    path: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+                        .to_string(),
+                },
+                RunningProcess {
+                    name: "powershell.exe".to_string(),
+                    path: r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
+                        .to_string(),
                 },
             ]
         );
