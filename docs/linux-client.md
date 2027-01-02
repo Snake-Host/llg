@@ -56,7 +56,7 @@ The GUI process (or `llg run`) is the supervisor. The shared footer is visible o
 
 The **Applications** tab lists the apps routed through LLG (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
 
-**Add application...** opens a dialog where you can:
+**Add preset...** lists built-in bundles available for the current platform; the **Escape from Tarkov** preset is Windows-only. Custom apps still use **Add application...**, which opens a dialog where you can:
 
 1. Pick from the searchable list of currently running processes (use **Refresh** to rescan), or click **Browse for executable...** to choose a file.
 2. Choose **Match by**: **Program name** (the default — matches the program wherever it is installed) or **Exact path** (matches only that executable file).

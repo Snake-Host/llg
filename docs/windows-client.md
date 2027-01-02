@@ -35,7 +35,9 @@ The summary line shows the resulting profile (for example `C0-S1`). Selecting a 
 
 The **Applications** tab lists the apps routed through LLG (by default CS2 and Firefox, plus anything you add). Use **Remove** to stop routing an app.
 
-**Add application...** opens a dialog where you can:
+**Add preset...** offers built-in bundles for the current platform. On Windows this includes **Escape from Tarkov**, which adds its six components as ordinary app entries: `BEService.exe`, `BsgLauncher.exe`, `EscapeFromTarkov.exe`, `EscapeFromTarkov_BE.exe`, `Vuplex WebView.vuplex`, and `powershell.exe` (needed so PowerShell traffic shares the Tarkov route). Adding the preset appends only missing rules and skips components already routed; every component remains individually removable.
+
+**Add application...** remains available for custom apps. It opens a dialog where you can:
 
 1. Pick from the searchable list of currently running programs (use **Refresh** to rescan; Windows system-directory processes are hidden, except Windows PowerShell), or click **Browse for executable...** to choose an `.exe`.
 2. Choose **Match by**: **Program name** (default; matches the `.exe` wherever installed) or **Exact path**.
