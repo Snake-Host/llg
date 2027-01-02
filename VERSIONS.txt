@@ -1,5 +1,5 @@
-LossLessGaming (LLG) v0.2.4 repository file hashes
-Generated: 2027-01-01 15:24 UTC
+LossLessGaming (LLG) v0.2.5-rc.1 repository file hashes
+Generated: 2027-01-02 09:07 UTC
 Runtime dependencies for Linux and Windows are pinned with SHA-256 hashes in
 rust/manifests/runtime-manifest.json and rust/manifests/runtime-manifest-windows.json.
 
