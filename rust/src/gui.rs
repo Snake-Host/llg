@@ -1,6 +1,9 @@
 //! Cross-platform egui thin panel.
 
 use crate::assets::Layout;
+use crate::benchmark::{
+    self, BenchmarkOptions, BenchmarkReport, Direction, Metric, Path as BenchmarkPath,
+};
 use crate::deps;
 use crate::diagnostics;
 use crate::engine::{Engine, EngineStatus, StageTiming};
@@ -17,6 +20,7 @@ use eframe::egui;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -46,7 +50,18 @@ enum Tab {
     Config,
     Applications,
     Traffic,
+    Benchmarks,
     About,
+}
+
+fn tab_items() -> [(Tab, &'static str); 5] {
+    [
+        (Tab::Config, "Config"),
+        (Tab::Applications, "Applications"),
+        (Tab::Traffic, "Traffic"),
+        (Tab::Benchmarks, "Benchmarks"),
+        (Tab::About, "About"),
+    ]
 }
 
 fn app_display_name() -> String {
@@ -97,16 +112,21 @@ pub enum Action {
     },
     SetTier(Tier),
     ExportDiagnostics(Option<PathBuf>),
+    RunBenchmark {
+        duration_secs: u32,
+        udp_rate_mbps: f64,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum UiEvent {
     Install(deps::InstallEvent),
+    BenchmarkProgress(String),
     Finished(ActionOutcome),
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ActionOutcome {
     DepsInstalled,
     DepsUpdated {
@@ -129,6 +149,7 @@ pub enum ActionOutcome {
     AppRemoved,
     TierSet(Tier),
     DiagnosticsExported(PathBuf),
+    BenchmarkDone(Box<BenchmarkReport>),
 }
 
 fn deps_ready_from_rows(rows: &[DepRow]) -> bool {
@@ -157,11 +178,130 @@ fn config_drifted(
     running && applied.map(|applied| !applied.matches(current)).unwrap_or(false)
 }
 
+fn validate_benchmark_start(
+    running: bool,
+    has_config: bool,
+    iperf3_ready: bool,
+    options: &BenchmarkOptions,
+) -> Result<(), String> {
+    options.validate()?;
+    if !running {
+        return Err("LLG is not running. Start LLG to benchmark through the tunnel.".to_string());
+    }
+    if !has_config {
+        return Err("Import a WireGuard config before running a benchmark.".to_string());
+    }
+    if !iperf3_ready {
+        return Err("iperf3 is not installed. Set up benchmark support first.".to_string());
+    }
+    Ok(())
+}
+
+fn benchmark_run_enabled(busy: bool, running: bool, has_config: bool, iperf3_ready: bool) -> bool {
+    !busy && running && has_config && iperf3_ready
+}
+
+fn format_benchmark_mbps(value: f64) -> String {
+    if value >= 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+fn benchmark_cap_summary(tier: &Tier, udp_selected_mbps: f64) -> String {
+    let tcp_upload = benchmark::payload_cap_mbps(tier, BenchmarkPath::Llg, Direction::Upload);
+    let tcp_download = benchmark::payload_cap_mbps(tier, BenchmarkPath::Llg, Direction::Download);
+    let udp_upload = benchmark::udp_rate_mbps(udp_selected_mbps, tier, Direction::Upload);
+    let udp_download = benchmark::udp_rate_mbps(udp_selected_mbps, tier, Direction::Download);
+    format!(
+        "TCP caps: {} Mbps upload / {} Mbps download; UDP: {} Mbps upload / {} Mbps download.",
+        format_benchmark_mbps(tcp_upload),
+        format_benchmark_mbps(tcp_download),
+        format_benchmark_mbps(udp_upload),
+        format_benchmark_mbps(udp_download),
+    )
+}
+
+fn format_benchmark_cell(metric: Metric, result: &Result<f64, String>) -> String {
+    match result {
+        Ok(value) => match metric {
+            Metric::UploadTcp | Metric::DownloadTcp => {
+                format!("{} Mbps*", format_benchmark_mbps(*value))
+            }
+            Metric::UploadLoss | Metric::DownloadLoss => format!("{value:.2}%"),
+            Metric::UploadJitter | Metric::DownloadJitter => format!("{value:.1} ms"),
+        },
+        Err(_) => "—".to_string(),
+    }
+}
+
+fn benchmark_report_message(report: &BenchmarkReport) -> String {
+    let mut out = format!(
+        "Via LLG (C{}-S{})\tDirect\tVia LLG\n",
+        report.tier.client, report.tier.server
+    );
+    let metrics = [
+        Metric::UploadTcp,
+        Metric::DownloadTcp,
+        Metric::UploadLoss,
+        Metric::UploadJitter,
+        Metric::DownloadLoss,
+        Metric::DownloadJitter,
+    ];
+    for metric in metrics {
+        let direct = report
+            .direct
+            .get(&metric)
+            .map(|result| format_benchmark_cell(metric, result))
+            .unwrap_or_else(|| "—".to_string());
+        let llg = report
+            .llg
+            .get(&metric)
+            .map(|result| format_benchmark_cell(metric, result))
+            .unwrap_or_else(|| "—".to_string());
+        out.push_str(&format!("{}\t{}\t{}\n", metric.label(), direct, llg));
+    }
+    let mut errors = Vec::new();
+    for (path_label, results) in [("Direct", &report.direct), ("Via LLG", &report.llg)] {
+        for metric in metrics {
+            if let Some(Err(err)) = results.get(&metric) {
+                errors.push(format!("{path_label} {}: {err}", metric.label()));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        out.push_str("\nErrors:\n");
+        for error in errors {
+            out.push_str(&format!("- {error}\n"));
+        }
+    }
+    out
+}
+
 pub(crate) fn run_action_inner(
     action: Action,
     layout: &Layout,
     manifest: &Manifest,
     engine: &Arc<Engine>,
+    emit: &mut dyn FnMut(UiEvent),
+) -> Result<ActionOutcome, String> {
+    run_action_inner_with_cancel(
+        action,
+        layout,
+        manifest,
+        engine,
+        &AtomicBool::new(false),
+        emit,
+    )
+}
+
+fn run_action_inner_with_cancel(
+    action: Action,
+    layout: &Layout,
+    manifest: &Manifest,
+    engine: &Arc<Engine>,
+    cancel: &AtomicBool,
     emit: &mut dyn FnMut(UiEvent),
 ) -> Result<ActionOutcome, String> {
     match action {
@@ -310,6 +450,40 @@ pub(crate) fn run_action_inner(
                 diagnostics::export_diagnostics(layout, manifest, &current, destination.as_deref())?;
             Ok(ActionOutcome::DiagnosticsExported(path))
         }
+        Action::RunBenchmark {
+            duration_secs,
+            udp_rate_mbps,
+        } => {
+            let options = BenchmarkOptions {
+                duration_secs,
+                udp_rate_mbps,
+            };
+            let iperf3_ready = manifest
+                .components
+                .get("iperf3")
+                .map(|component| deps::is_ready(layout, "iperf3", component))
+                .unwrap_or(false);
+            validate_benchmark_start(
+                engine.is_running(),
+                ops::config_summary(layout).is_some(),
+                iperf3_ready,
+                &options,
+            )?;
+            let tier = engine
+                .applied_config()
+                .map(|applied| applied.tier)
+                .or_else(|| settings::load_settings(layout).ok().map(|settings| settings.tier))
+                .ok_or_else(|| "Could not read the active routing tier.".to_string())?;
+            let report = benchmark::run_comparison(
+                layout,
+                manifest,
+                tier,
+                &options,
+                cancel,
+                &mut |progress| emit(UiEvent::BenchmarkProgress(progress)),
+            )?;
+            Ok(ActionOutcome::BenchmarkDone(Box::new(report)))
+        }
     }
 }
 
@@ -355,7 +529,11 @@ struct LlgApp {
     last_state_check: Option<Instant>,
     state_rx: Option<mpsc::Receiver<EngineStatus>>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
+    worker_cancel: Option<Arc<AtomicBool>>,
     active_tab: Tab,
+    benchmark_duration_secs: u32,
+    benchmark_udp_rate: String,
+    benchmark_report: Option<BenchmarkReport>,
     traffic: Option<TrafficSnapshot>,
     last_traffic_check: Option<Instant>,
     available_update: Option<update::UpdateInfo>,
@@ -410,7 +588,11 @@ impl LlgApp {
             last_state_check: None,
             state_rx: None,
             worker_rx: None,
+            worker_cancel: None,
             active_tab: Tab::Config,
+            benchmark_duration_secs: benchmark::DEFAULT_DURATION_SECS,
+            benchmark_udp_rate: format!("{:.0}", benchmark::DEFAULT_UDP_RATE_MBPS),
+            benchmark_report: None,
             traffic: None,
             last_traffic_check: None,
             available_update: None,
@@ -563,6 +745,8 @@ impl LlgApp {
         self.error = None;
         self.progress = None;
         let (tx, rx) = mpsc::channel::<WorkerMessage>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.worker_cancel = Some(cancel.clone());
         let layout = self.layout.clone();
         let manifest = self.manifest.clone();
         let engine = self.engine.clone();
@@ -571,12 +755,24 @@ impl LlgApp {
             let progress_tx = tx.clone();
             let progress_ctx = ctx_worker.clone();
             let mut emit = move |event: UiEvent| {
-                if let UiEvent::Install(install) = event {
-                    let _ = progress_tx.send(WorkerMessage::Progress(describe_install_event(&install)));
+                let progress = match event {
+                    UiEvent::Install(install) => Some(describe_install_event(&install)),
+                    UiEvent::BenchmarkProgress(message) => Some(message),
+                    _ => None,
+                };
+                if let Some(message) = progress {
+                    let _ = progress_tx.send(WorkerMessage::Progress(message));
                     progress_ctx.request_repaint();
                 }
             };
-            match run_action_inner(action, &layout, &manifest, &engine, &mut emit) {
+            match run_action_inner_with_cancel(
+                action,
+                &layout,
+                &manifest,
+                &engine,
+                &cancel,
+                &mut emit,
+            ) {
                 Ok(outcome) => {
                     let _ = tx.send(WorkerMessage::Finished(outcome));
                 }
@@ -615,6 +811,7 @@ impl LlgApp {
                 WorkerMessage::Failed(err) => {
                     self.busy = false;
                     self.worker_rx = None;
+                    self.worker_cancel = None;
                     self.progress = None;
                     self.error = Some(err);
                     self.refresh();
@@ -624,10 +821,12 @@ impl LlgApp {
         if disconnected && self.busy {
             self.busy = false;
             self.worker_rx = None;
+            self.worker_cancel = None;
             self.progress = None;
             self.error = Some("Background operation stopped unexpectedly.".to_string());
         } else if disconnected {
             self.worker_rx = None;
+            self.worker_cancel = None;
         }
     }
 
@@ -698,9 +897,13 @@ impl LlgApp {
     fn finish_outcome(&mut self, outcome: ActionOutcome) {
         self.busy = false;
         self.worker_rx = None;
+        self.worker_cancel = None;
         self.progress = None;
         if matches!(outcome, ActionOutcome::LlgUpdated) {
             self.close_after_update = true;
+        }
+        if let ActionOutcome::BenchmarkDone(report) = &outcome {
+            self.benchmark_report = Some((**report).clone());
         }
         self.message = Some(match outcome {
             ActionOutcome::DepsInstalled => "Dependencies installed.".to_string(),
@@ -747,6 +950,7 @@ impl LlgApp {
             ActionOutcome::DiagnosticsExported(path) => {
                 format!("Diagnostics exported to {}", path.display())
             }
+            ActionOutcome::BenchmarkDone(report) => benchmark_report_message(&report),
         });
         self.refresh();
     }
@@ -954,10 +1158,9 @@ impl eframe::App for LlgApp {
             ui.label("Route selected games through your WireGuard + UDPspeeder tunnel.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.active_tab, Tab::Config, "Config");
-                ui.selectable_value(&mut self.active_tab, Tab::Applications, "Applications");
-                ui.selectable_value(&mut self.active_tab, Tab::Traffic, "Traffic");
-                ui.selectable_value(&mut self.active_tab, Tab::About, "About");
+                for (tab, label) in tab_items() {
+                    ui.selectable_value(&mut self.active_tab, tab, label);
+                }
             });
             ui.add_space(8.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -965,6 +1168,7 @@ impl eframe::App for LlgApp {
                     Tab::Config => self.show_config_tab(ui, &ctx),
                     Tab::Applications => self.show_applications_tab(ui, &ctx),
                     Tab::Traffic => self.show_traffic_tab(ui),
+                    Tab::Benchmarks => self.show_benchmarks_tab(ui, &ctx),
                     Tab::About => self.show_about_tab(ui, &ctx),
                 }
                 if let Some(message) = &self.message {
@@ -1472,6 +1676,172 @@ impl LlgApp {
             ui.label("* After FEC per app is estimated from the measured LLG tunnel ratio.");
             ui.label("App rows count app payload; LLG total includes tunnel overhead.");
         });
+    }
+
+    fn show_benchmarks_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let has_config = self.config.is_some();
+        let running = self.engine_status.running;
+        let iperf3_ready = self
+            .deps
+            .iter()
+            .find(|dep| dep.name == "iperf3")
+            .map(|dep| dep.ready)
+            .unwrap_or(false);
+        ui.group(|ui| {
+            ui.heading("Benchmarks");
+            ui.label("Compare the path to your VPS Direct and Via LLG using iperf3.");
+            if !iperf3_ready {
+                ui.label("Benchmark support needs iperf3. Install it to enable the benchmark.");
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Set up benchmark support"))
+                    .clicked()
+                {
+                    self.start_worker(Action::InstallMissing, ctx);
+                }
+            }
+            if !has_config {
+                ui.label("Import a WireGuard config in Config before running a benchmark.");
+            } else if let Some(vps) = &self.vps_addr {
+                ui.label(format!("VPS endpoint: {vps}:{}", benchmark::BENCHMARK_PORT));
+            }
+            let tier = self.settings.tier;
+            ui.label(format!("Active tier: C{}-S{}", tier.client, tier.server));
+            ui.add_enabled_ui(!self.busy, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Test duration:");
+                    egui::ComboBox::from_id_salt("benchmark_duration")
+                        .selected_text(format!("{} s", self.benchmark_duration_secs))
+                        .show_ui(ui, |ui| {
+                            for duration in [3, 5, 10] {
+                                ui.selectable_value(
+                                    &mut self.benchmark_duration_secs,
+                                    duration,
+                                    format!("{duration} s"),
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("UDP rate (Mbps):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.benchmark_udp_rate)
+                            .desired_width(60.0),
+                    );
+                });
+            });
+            let parsed_rate = self
+                .benchmark_udp_rate
+                .trim()
+                .parse::<f64>()
+                .ok();
+            let summary_rate = parsed_rate
+                .filter(|rate| rate.is_finite() && *rate >= 0.0)
+                .unwrap_or(benchmark::DEFAULT_UDP_RATE_MBPS);
+            ui.label(benchmark_cap_summary(&tier, summary_rate));
+            ui.label("The VPS caps each client at 100 Mbps per direction including FEC; tests target 95% for headroom.");
+            if !running {
+                ui.label("Start LLG to benchmark through the tunnel.");
+            }
+            let run_enabled =
+                benchmark_run_enabled(self.busy, running, has_config, iperf3_ready);
+            if ui
+                .add_enabled(run_enabled, egui::Button::new("Run benchmark"))
+                .clicked()
+            {
+                match parsed_rate {
+                    Some(rate) => {
+                        let options = BenchmarkOptions {
+                            duration_secs: self.benchmark_duration_secs,
+                            udp_rate_mbps: rate,
+                        };
+                        if let Err(err) = options.validate() {
+                            self.error = Some(err);
+                        } else {
+                            self.benchmark_report = None;
+                            self.start_worker(
+                                Action::RunBenchmark {
+                                    duration_secs: options.duration_secs,
+                                    udp_rate_mbps: options.udp_rate_mbps,
+                                },
+                                ctx,
+                            );
+                        }
+                    }
+                    None => {
+                        self.error = Some("UDP rate must be between 1 and 100 Mbps.".to_string());
+                    }
+                }
+            }
+            if self.busy {
+                if let Some(progress) = &self.progress {
+                    ui.label(progress);
+                }
+                if self.worker_cancel.is_some() && ui.button("Cancel").clicked() {
+                    if let Some(cancel) = &self.worker_cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            ui.label("Via LLG uses the active tunnel and FEC tier; loss and jitter are measured after FEC as the game sees them, and throughput includes FEC/tunnel overhead.");
+            ui.label("Results are kept in memory only and are cleared by a new run or app restart.");
+        });
+        if let Some(report) = self.benchmark_report.clone() {
+            ui.add_space(8.0);
+            ui.group(|ui| {
+                ui.heading(format!(
+                    "Results — Via LLG (C{}-S{})",
+                    report.tier.client, report.tier.server
+                ));
+                egui::Grid::new("benchmark_results")
+                    .num_columns(3)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("Metric");
+                        ui.label("Direct");
+                        ui.label(format!("Via LLG (C{}-S{})", report.tier.client, report.tier.server));
+                        ui.end_row();
+                        for metric in [
+                            Metric::UploadTcp,
+                            Metric::DownloadTcp,
+                            Metric::UploadLoss,
+                            Metric::UploadJitter,
+                            Metric::DownloadLoss,
+                            Metric::DownloadJitter,
+                        ] {
+                            ui.label(metric.label());
+                            let direct = report
+                                .direct
+                                .get(&metric)
+                                .map(|result| format_benchmark_cell(metric, result))
+                                .unwrap_or_else(|| "—".to_string());
+                            let llg = report
+                                .llg
+                                .get(&metric)
+                                .map(|result| format_benchmark_cell(metric, result))
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.label(direct);
+                            ui.label(llg);
+                            ui.end_row();
+                        }
+                    });
+                ui.label(format!(
+                    "Effective UDP rates: {} Mbps upload / {} Mbps download.",
+                    format_benchmark_mbps(report.effective_udp_upload_mbps),
+                    format_benchmark_mbps(report.effective_udp_download_mbps),
+                ));
+                let mut errors = Vec::new();
+                for (path_label, results) in [("Direct", &report.direct), ("Via LLG", &report.llg)] {
+                    for (metric, result) in results {
+                        if let Err(err) = result {
+                            errors.push(format!("{path_label} {}: {err}", metric.label()));
+                        }
+                    }
+                }
+                for error in errors {
+                    ui.colored_label(egui::Color32::from_rgb(190, 50, 50), error);
+                }
+            });
+        }
     }
 
     fn show_about_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2097,6 +2467,97 @@ mod tests {
         )
         .unwrap();
         assert!(destination.is_file());
+    }
+
+    #[test]
+    fn benchmark_tab_is_between_traffic_and_about() {
+        let tabs = tab_items();
+        assert_eq!(tabs.len(), 5);
+        let names: Vec<&str> = tabs.iter().map(|(_, label)| *label).collect();
+        assert_eq!(names, vec!["Config", "Applications", "Traffic", "Benchmarks", "About"]);
+        assert_eq!(tabs[3].0, Tab::Benchmarks);
+    }
+
+    #[test]
+    fn benchmark_run_enabled_requires_all_ready_state() {
+        assert!(benchmark_run_enabled(false, true, true, true));
+        assert!(!benchmark_run_enabled(true, true, true, true));
+        assert!(!benchmark_run_enabled(false, false, true, true));
+        assert!(!benchmark_run_enabled(false, true, false, true));
+        assert!(!benchmark_run_enabled(false, true, true, false));
+    }
+
+    #[test]
+    fn benchmark_cap_summary_matches_tier_formula() {
+        let default = Tier { client: 0, server: 1 };
+        assert_eq!(
+            benchmark_cap_summary(&default, 10.0),
+            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP: 10.0 Mbps upload / 10.0 Mbps download."
+        );
+        let heavy = Tier { client: 3, server: 3 };
+        assert_eq!(
+            benchmark_cap_summary(&heavy, 10.0),
+            "TCP caps: 8.64 Mbps upload / 8.64 Mbps download; UDP: 8.64 Mbps upload / 8.64 Mbps download."
+        );
+    }
+
+    #[test]
+    fn benchmark_outcome_message_formats_values_and_errors() {
+        use crate::benchmark::{BenchmarkReport, Metric};
+        use std::collections::BTreeMap;
+        let mut direct = BTreeMap::new();
+        direct.insert(Metric::UploadTcp, Ok(95.0));
+        direct.insert(Metric::DownloadTcp, Err("timeout".to_string()));
+        direct.insert(Metric::UploadLoss, Ok(2.25));
+        direct.insert(Metric::UploadJitter, Ok(1.5));
+        direct.insert(Metric::DownloadLoss, Ok(0.0));
+        direct.insert(Metric::DownloadJitter, Ok(0.5));
+        let mut llg = BTreeMap::new();
+        llg.insert(Metric::UploadTcp, Ok(47.5));
+        llg.insert(Metric::DownloadTcp, Ok(47.5));
+        llg.insert(Metric::UploadLoss, Ok(0.0));
+        llg.insert(Metric::UploadJitter, Ok(0.5));
+        llg.insert(Metric::DownloadLoss, Ok(0.0));
+        llg.insert(Metric::DownloadJitter, Ok(0.25));
+        let report = BenchmarkReport {
+            tier: Tier { client: 0, server: 1 },
+            effective_udp_upload_mbps: 10.0,
+            effective_udp_download_mbps: 10.0,
+            direct,
+            llg,
+        };
+        let message = benchmark_report_message(&report);
+        assert!(message.contains("Via LLG (C0-S1)"), "{message}");
+        assert!(message.contains("Upload (TCP)"), "{message}");
+        assert!(message.contains("95.0 Mbps*"), "{message}");
+        assert!(message.contains("47.5 Mbps*"), "{message}");
+        assert!(message.contains("2.25%"), "{message}");
+        assert!(message.contains("1.5 ms"), "{message}");
+        assert!(message.contains("—"), "{message}");
+        assert!(message.contains("Download (TCP): timeout"), "{message}");
+    }
+
+    #[test]
+    fn benchmark_start_validation_and_action_refusal() {
+        let options = crate::benchmark::BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 10.0 };
+        assert!(validate_benchmark_start(false, true, true, &options).unwrap_err().to_lowercase().contains("running"));
+        assert!(validate_benchmark_start(true, false, true, &options).unwrap_err().to_lowercase().contains("config"));
+        assert!(validate_benchmark_start(true, true, false, &options).unwrap_err().to_lowercase().contains("iperf3"));
+        assert!(validate_benchmark_start(true, true, true, &options).is_ok());
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let manifest = Manifest::embedded().unwrap();
+        let err = run_action_inner(
+            Action::RunBenchmark { duration_secs: 5, udp_rate_mbps: 10.0 },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_lowercase().contains("running"), "error was: {err}");
     }
 
     #[test]
