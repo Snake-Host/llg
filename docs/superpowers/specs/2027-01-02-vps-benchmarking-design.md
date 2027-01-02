@@ -385,10 +385,14 @@ as a network-namespace keeper:
 - Both namespaces use a dedicated nftables table (e.g. `inet llg_limit`) so
   existing iptables/nftables rules are untouched. Meter entries age out via set
   timeouts so idle clients leave no lasting state. Rate limit is 100 Mbps
-  (`12.5 MB/s` at the netfilter byte counter) per direction with a small burst
-  (roughly tens of milliseconds at 100 Mbps) to avoid penalizing normal packet
-  bursts while keeping the average under 100 Mbps. FEC/cap overhead is counted
-  by the kernel in IP packet bytes; Ethernet framing is not counted.
+  (`12.5 MB/s` at the netfilter byte counter) per direction. nftables' byte
+  `limit` has a minimum token bucket equal to one second of the configured
+  rate (12.5 MB at 100 Mbps), so a short burst can exceed the nominal rate by
+  up to that bucket; sustained throughput is capped at 100 Mbps. Benchmark
+  tests target 95% and therefore remain below the sustained cap; if tighter
+  short-window policing is required later, a tc per-flow policer/shaping
+  design is the alternative. FEC/cap overhead is counted by the kernel in IP
+  packet bytes; Ethernet framing is not counted.
 - Both limiter sidecars run with only `CAP_NET_ADMIN` (all other capabilities
   dropped), `no-new-privileges`, `read_only: true`, no volumes except their
   read-only ruleset, and `depends_on` their primary service. They are tiny

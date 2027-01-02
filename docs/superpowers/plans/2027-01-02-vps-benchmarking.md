@@ -100,7 +100,7 @@ git -C /home/snake/Projects/llg-server commit -m "add iperf3 benchmark server en
 In both files define a dedicated table `inet llg_limit` with input/output filter chains (policy accept) that drop packets over a per-key byte meter at **`12500000 bytes/second`** (100 Mbps, netfilter IP packet bytes incl. UDP/IP and FEC/WireGuard payloads) for both IPv4 and IPv6:
 - `udpspeeder.nft`: upload outer `udp dport 33820-33827`, key `(source IP, source port, destination port)`; download outer `udp sport 33820-33827`, key `(destination IP, destination port, source port)`.
 - `wireguard.nft`: direct outer WireGuard `udp dport 51820` / `udp sport 51820` keyed by client endpoint; benchmark port `5201` for both TCP and UDP in both directions keyed by remote endpoint.
-Use dynamic meter sets with a finite timeout (for example `5m`) so idle clients expire; ensure the rules use a small/appropriate burst and do not count inner `wg0` traffic as the FEC-inclusive cap.
+Use dynamic meter sets with a finite timeout (for example `5m`) so idle clients expire; note nft byte-limit token bucket minimum is one second of the rate, so short bursts can exceed the nominal cap while sustained traffic is capped; do not count inner `wg0` traffic as the FEC-inclusive cap.
 
 - [ ] **Step 2: Add limiter image and entrypoint**
 

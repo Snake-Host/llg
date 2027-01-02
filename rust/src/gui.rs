@@ -201,6 +201,18 @@ fn benchmark_run_enabled(busy: bool, running: bool, has_config: bool, iperf3_rea
     !busy && running && has_config && iperf3_ready
 }
 
+fn effective_benchmark_tier(
+    running: bool,
+    applied: Option<&AppliedConfig>,
+    settings: &Settings,
+) -> Tier {
+    if running {
+        applied.map(|config| config.tier).unwrap_or(settings.tier)
+    } else {
+        settings.tier
+    }
+}
+
 fn format_benchmark_mbps(value: f64) -> String {
     if value >= 10.0 {
         format!("{value:.1}")
@@ -530,6 +542,7 @@ struct LlgApp {
     state_rx: Option<mpsc::Receiver<EngineStatus>>,
     worker_rx: Option<mpsc::Receiver<WorkerMessage>>,
     worker_cancel: Option<Arc<AtomicBool>>,
+    benchmark_thread: Option<thread::JoinHandle<()>>,
     active_tab: Tab,
     benchmark_duration_secs: u32,
     benchmark_udp_rate: String,
@@ -589,6 +602,7 @@ impl LlgApp {
             state_rx: None,
             worker_rx: None,
             worker_cancel: None,
+            benchmark_thread: None,
             active_tab: Tab::Config,
             benchmark_duration_secs: benchmark::DEFAULT_DURATION_SECS,
             benchmark_udp_rate: format!("{:.0}", benchmark::DEFAULT_UDP_RATE_MBPS),
@@ -747,11 +761,12 @@ impl LlgApp {
         let (tx, rx) = mpsc::channel::<WorkerMessage>();
         let cancel = Arc::new(AtomicBool::new(false));
         self.worker_cancel = Some(cancel.clone());
+        let is_benchmark = matches!(&action, Action::RunBenchmark { .. });
         let layout = self.layout.clone();
         let manifest = self.manifest.clone();
         let engine = self.engine.clone();
         let ctx_worker = ctx.clone();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let progress_tx = tx.clone();
             let progress_ctx = ctx_worker.clone();
             let mut emit = move |event: UiEvent| {
@@ -782,7 +797,16 @@ impl LlgApp {
             }
             ctx_worker.request_repaint();
         });
+        if is_benchmark {
+            self.benchmark_thread = Some(handle);
+        }
         self.worker_rx = Some(rx);
+    }
+
+    fn reap_benchmark_worker(&mut self) {
+        if let Some(handle) = self.benchmark_thread.take() {
+            let _ = handle.join();
+        }
     }
 
     fn poll_worker(&mut self) {
@@ -813,6 +837,7 @@ impl LlgApp {
                     self.worker_rx = None;
                     self.worker_cancel = None;
                     self.progress = None;
+                    self.reap_benchmark_worker();
                     self.error = Some(err);
                     self.refresh();
                 }
@@ -823,10 +848,12 @@ impl LlgApp {
             self.worker_rx = None;
             self.worker_cancel = None;
             self.progress = None;
+            self.reap_benchmark_worker();
             self.error = Some("Background operation stopped unexpectedly.".to_string());
         } else if disconnected {
             self.worker_rx = None;
             self.worker_cancel = None;
+            self.reap_benchmark_worker();
         }
     }
 
@@ -899,6 +926,7 @@ impl LlgApp {
         self.worker_rx = None;
         self.worker_cancel = None;
         self.progress = None;
+        self.reap_benchmark_worker();
         if matches!(outcome, ActionOutcome::LlgUpdated) {
             self.close_after_update = true;
         }
@@ -1137,6 +1165,10 @@ fn should_show_update_prompt(available: Option<&update::UpdateInfo>, dismissed: 
 
 impl Drop for LlgApp {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.worker_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.reap_benchmark_worker();
         let _ = self.engine.stop();
     }
 }
@@ -1704,7 +1736,11 @@ impl LlgApp {
             } else if let Some(vps) = &self.vps_addr {
                 ui.label(format!("VPS endpoint: {vps}:{}", benchmark::BENCHMARK_PORT));
             }
-            let tier = self.settings.tier;
+            let tier = effective_benchmark_tier(
+                running,
+                self.applied_config.as_ref(),
+                &self.settings,
+            );
             ui.label(format!("Active tier: C{}-S{}", tier.client, tier.server));
             ui.add_enabled_ui(!self.busy, |ui| {
                 ui.horizontal(|ui| {
@@ -2541,6 +2577,53 @@ mod tests {
         assert!(message.contains("1.5 ms"), "{message}");
         assert!(message.contains("—"), "{message}");
         assert!(message.contains("Download (TCP): timeout"), "{message}");
+    }
+
+    #[test]
+    fn benchmark_tab_uses_applied_tier_while_running() {
+        let settings = Settings {
+            schema: 1,
+            tier: Tier { client: 7, server: 7 },
+            apps: vec![],
+        };
+        let applied = AppliedConfig {
+            tier: Tier { client: 0, server: 1 },
+            apps: vec![],
+        };
+        assert_eq!(
+            effective_benchmark_tier(true, Some(&applied), &settings),
+            Tier { client: 0, server: 1 }
+        );
+        assert_eq!(
+            effective_benchmark_tier(false, Some(&applied), &settings),
+            Tier { client: 7, server: 7 }
+        );
+        assert_eq!(
+            effective_benchmark_tier(true, None, &settings),
+            Tier { client: 7, server: 7 }
+        );
+    }
+
+    #[test]
+    fn drop_cancels_and_joins_benchmark_worker() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let mut app = LlgApp::new(layout, Manifest::embedded().unwrap(), engine);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let joined = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_joined = joined.clone();
+        let handle = thread::spawn(move || {
+            while !worker_cancel.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            worker_joined.store(true, Ordering::Relaxed);
+        });
+        app.worker_cancel = Some(cancel);
+        app.benchmark_thread = Some(handle);
+        drop(app);
+        assert!(joined.load(Ordering::Relaxed));
     }
 
     #[test]
