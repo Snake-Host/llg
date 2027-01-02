@@ -185,9 +185,11 @@ Add a **Benchmarks** tab between **Traffic** and **About**.
   - The VPS endpoint derived from the imported WireGuard config.
   - The active tier (`C0-S1`, etc.) that the Via LLG run will use.
   - **Test duration** selector: 3 s / 5 s / 10 s (default 5 s).
-  - **UDP rate** input in Mbps for the loss/jitter tests: 1–100, default 10.
-  - The effective rates after applying the 100 Mbps cap and tier multiplier,
-    with a note when a test is capped.
+  - **UDP max rate** ceiling in Mbps for the loss/jitter tests: 1–100, default
+    100. UDP tests automatically use **95% of the slowest measured TCP path for
+    each direction**, bounded by this ceiling and the 100 Mbps/FEC tier cap.
+  - The effective rates after applying the automatic UDP rate, ceiling, 100 Mbps
+    cap, and tier multiplier, with a note when a test is capped.
   - **Run benchmark** button.
 - While running, show progress (`Running 4 of 8: Via LLG — UDP upload`), a
   **Cancel** button, and disable engine-changing actions through the existing
@@ -249,16 +251,25 @@ server policer.
   client cap and cannot saturate the VPS.
 - TCP tests always include `-b <cap>` on both paths; these are capped speed
   tests, not uncapped line-rate tests.
-- The effective UDP offered rate = `min(selected UDP rate, 95 / multiplier)`,
-  using the active tier's multiplier for that direction. The **same effective
-  rate** is used for Direct and Via LLG UDP tests so loss/jitter compare equal
-  offered load. If the cap reduces the selected rate, the tab shows the actual
-  effective rate and warns when it is very low (for example below 1 Mbps) so the
-  user knows a high FEC tier leaves little test rate.
-- Examples: `C0-S1`, selected 10 Mbps UDP: upload rate 10 Mbps, download
-  `min(10, 95/2) = 10` Mbps (TCP caps: upload 95, download 47.5). `C3-S3`,
-  selected 100 Mbps UDP: upload/download UDP `95/11 ≈ 8.64` Mbps; TCP same cap.
-  `C7-S7`: UDP/TCP payload cap ≈ 0.473 Mbps.
+- Tests run TCP first, then UDP, so UDP can use the measured link rate:
+  Direct TCP upload, Direct TCP download, Via LLG TCP upload, Via LLG TCP
+  download, Direct UDP upload/download, Via LLG UDP upload/download.
+- For each direction, `slowest_tcp` is the minimum measured TCP throughput among
+  the successful Direct and Via LLG runs in that direction (if only one path
+  succeeded, use that one; if neither succeeded, fall back to the ceiling).
+- The effective UDP offered rate per direction is
+  `min(UDP max rate ceiling, 0.95 * slowest_tcp, 95 / multiplier)` using the
+  active tier's multiplier for that direction (with a small positive floor so a
+  test rate is always valid). The **same effective rate** is used for Direct
+  and Via LLG UDP tests so loss/jitter compare equal offered load. This targets
+  95% of the slowest link rather than saturating it; if the tier/server cap or
+  ceiling reduces the rate, the tab shows the actual effective rate and warns
+  when it is very low so the user knows a high FEC tier leaves little test rate.
+- Examples: with measured upload 30 Mbps (slowest path) and download 50 Mbps at
+  `C0-S1`, UDP upload uses `28.5 Mbps` and download uses
+  `min(47.5, 0.95 * 50) = 47.5 Mbps` after the tier cap. `C3-S3`, ceiling
+  100 Mbps with both TCP directions ≥ 100 Mbps: UDP/TCP payload cap
+  `95/11 ≈ 8.64 Mbps`; `C7-S7`: UDP/TCP payload cap ≈ 0.473 Mbps.
 
 - Use the bundled `iperf3` binary through two distinct execution paths:
   - `platform_dir/benchmark/iperf3-tunnel[.exe]` — matched by a hidden
@@ -420,7 +431,8 @@ as a network-namespace keeper:
 ## Testing and verification
 
 - Client unit tests:
-  - cap calculation for every tier/direction, including selected UDP rate
+  - cap calculation for every tier/direction, including automatic UDP rate
+    from 95% of the slowest measured TCP path per direction, ceiling, tier/site
     clamping, 95% headroom, and direct path caps;
   - command construction for all eight test variants (TCP/UDP, upload/download,
     duration/rate/cap, port, single stream, payload size, JSON flag);
@@ -459,8 +471,9 @@ as a network-namespace keeper:
 ## Builder calls settled in review
 
 - Fixed VPS benchmark port is `5201`; no user-entered host/port in this version.
-- Default duration 5 s (3/5/10 selectable); default UDP rate 10 Mbps
-  (1–100 Mbps), UDP payload 1200 bytes, one stream.
+- Default duration 5 s (3/5/10 selectable); UDP max-rate ceiling default
+  100 Mbps (1–100 Mbps) with automatic UDP rate = 95% of the slowest measured
+  TCP path per direction; UDP payload 1200 bytes, one stream.
 - Tunnel target is the derived server WireGuard address (`<first-three-octets
   of first IPv4 tunnel address>.1:5201`; deployed stack gives `10.6.0.1:5201`);
   direct target is the VPS endpoint from the imported WireGuard config.

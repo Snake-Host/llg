@@ -82,7 +82,7 @@ Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload
 
 ## Benchmarking
 
-After setup and with LLG running, open **Benchmarks** and click **Run benchmark** (install `iperf3` with **Set up benchmark support** if prompted). It compares Direct vs Via LLG throughput, UDP loss, and jitter against your VPS. The server must run the updated `llg-server` stack with TCP/UDP `5201` open on its cloud firewall for Direct tests; no extra public port is needed for tunnel tests. The VPS caps each client at 100 Mbps per direction including FEC, so LLG targets 95% of that cap and shows reduced effective rates at higher FEC tiers. Results are in memory only.
+After setup and with LLG running, open **Benchmarks** and click **Run benchmark** (install `iperf3` with **Set up benchmark support** if prompted). It compares Direct vs Via LLG throughput, UDP loss, and jitter against your VPS. The server must run the updated `llg-server` stack with TCP/UDP `5201` open on its cloud firewall for Direct tests; no extra public port is needed for tunnel tests. The VPS caps each client at 100 Mbps per direction including FEC, so LLG targets 95% of that cap and shows reduced effective rates at higher FEC tiers. UDP loss/jitter tests automatically use 95% of the slowest measured TCP path for each direction (bounded by the UDP max-rate ceiling, default 100 Mbps). Results are in memory only.
 
 ## Next steps
 

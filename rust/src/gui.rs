@@ -209,13 +209,13 @@ fn format_benchmark_mbps(value: f64) -> String {
     }
 }
 
-fn benchmark_cap_summary(tier: &Tier, udp_selected_mbps: f64) -> String {
+fn benchmark_cap_summary(tier: &Tier, udp_ceiling_mbps: f64) -> String {
     let tcp_upload = benchmark::payload_cap_mbps(tier, BenchmarkPath::Llg, Direction::Upload);
     let tcp_download = benchmark::payload_cap_mbps(tier, BenchmarkPath::Llg, Direction::Download);
-    let udp_upload = benchmark::udp_rate_mbps(udp_selected_mbps, tier, Direction::Upload);
-    let udp_download = benchmark::udp_rate_mbps(udp_selected_mbps, tier, Direction::Download);
+    let udp_upload = benchmark::udp_rate_mbps(None, udp_ceiling_mbps, tier, Direction::Upload);
+    let udp_download = benchmark::udp_rate_mbps(None, udp_ceiling_mbps, tier, Direction::Download);
     format!(
-        "TCP caps: {} Mbps upload / {} Mbps download; UDP: {} Mbps upload / {} Mbps download.",
+        "TCP caps: {} Mbps upload / {} Mbps download; UDP max: {} Mbps upload / {} Mbps download.",
         format_benchmark_mbps(tcp_upload),
         format_benchmark_mbps(tcp_download),
         format_benchmark_mbps(udp_upload),
@@ -1722,7 +1722,7 @@ impl LlgApp {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("UDP rate (Mbps):");
+                    ui.label("UDP max rate (Mbps):");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.benchmark_udp_rate)
                             .desired_width(60.0),
@@ -1738,6 +1738,7 @@ impl LlgApp {
                 .filter(|rate| rate.is_finite() && *rate >= 0.0)
                 .unwrap_or(benchmark::DEFAULT_UDP_RATE_MBPS);
             ui.label(benchmark_cap_summary(&tier, summary_rate));
+            ui.label("UDP tests use 95% of the slowest measured TCP path for each direction, up to this ceiling and the tier/server cap.");
             ui.label("The VPS caps each client at 100 Mbps per direction including FEC; tests target 95% for headroom.");
             if !running {
                 ui.label("Start LLG to benchmark through the tunnel.");
@@ -1768,7 +1769,8 @@ impl LlgApp {
                         }
                     }
                     None => {
-                        self.error = Some("UDP rate must be between 1 and 100 Mbps.".to_string());
+                        self.error =
+                            Some("UDP max rate must be between 1 and 100 Mbps.".to_string());
                     }
                 }
             }
@@ -1825,7 +1827,7 @@ impl LlgApp {
                         }
                     });
                 ui.label(format!(
-                    "Effective UDP rates: {} Mbps upload / {} Mbps download.",
+                    "Effective UDP rates (95% of slowest measured TCP path): {} Mbps upload / {} Mbps download.",
                     format_benchmark_mbps(report.effective_udp_upload_mbps),
                     format_benchmark_mbps(report.effective_udp_download_mbps),
                 ));
@@ -2491,13 +2493,17 @@ mod tests {
     fn benchmark_cap_summary_matches_tier_formula() {
         let default = Tier { client: 0, server: 1 };
         assert_eq!(
-            benchmark_cap_summary(&default, 10.0),
-            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP: 10.0 Mbps upload / 10.0 Mbps download."
+            benchmark_cap_summary(&default, 100.0),
+            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP max: 95.0 Mbps upload / 47.5 Mbps download."
         );
         let heavy = Tier { client: 3, server: 3 };
         assert_eq!(
-            benchmark_cap_summary(&heavy, 10.0),
-            "TCP caps: 8.64 Mbps upload / 8.64 Mbps download; UDP: 8.64 Mbps upload / 8.64 Mbps download."
+            benchmark_cap_summary(&heavy, 100.0),
+            "TCP caps: 8.64 Mbps upload / 8.64 Mbps download; UDP max: 8.64 Mbps upload / 8.64 Mbps download."
+        );
+        assert_eq!(
+            benchmark_cap_summary(&default, 10.0),
+            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP max: 10.0 Mbps upload / 10.0 Mbps download."
         );
     }
 

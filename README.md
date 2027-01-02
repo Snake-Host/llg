@@ -80,7 +80,7 @@ The **Benchmarks** tab compares the path to your LLG VPS **Direct** and **Via LL
 
 - The VPS must run the updated `llg-server` stack, which adds an `iperf3` server on TCP/UDP `5201` and caps every outer client flow at **100 Mbps upload and 100 Mbps download separately, including WireGuard/FEC/header overhead**.
 - Open **TCP `5201` and UDP `5201` inbound** on the VPS cloud firewall (IPv4 at minimum) for Direct tests. Tunneled tests use the WireGuard path and need no additional public port.
-- Benchmark tests target 95% of the cap for headroom: Direct TCP is capped at `95 Mbps`; Via LLG TCP/UDP payload is capped at `95 ÷ (N + 1)` Mbps for the active direction's `1:N` FEC tier. High tiers therefore show lower test rates; the tab displays the effective rates and warns when the cap leaves little test bandwidth.
+- Benchmark TCP tests target 95% of the cap for headroom: Direct TCP is capped at `95 Mbps`; Via LLG TCP payload is capped at `95 ÷ (N + 1)` Mbps for the active direction's `1:N` FEC tier. UDP tests run after TCP and target **95% of the slowest measured TCP path for each direction**, bounded by a configurable UDP max-rate ceiling (default 100 Mbps) and the tier/server cap. High tiers therefore show lower test rates; the tab displays the effective rates and warns when the cap leaves little test bandwidth.
 - Via LLG loss/jitter is measured after FEC, as routed game traffic sees it; throughput includes tunnel/FEC overhead. A missing/outdated server or busy endpoint shows an error instead of a misleading result.
 
 ## Documentation

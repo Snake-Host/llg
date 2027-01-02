@@ -21,7 +21,7 @@ pub(crate) const BENCHMARK_PORT: u16 = 5201;
 pub(crate) const CLIENT_CAP_MBPS: f64 = 100.0;
 pub(crate) const TEST_HEADROOM: f64 = 0.95;
 pub(crate) const DEFAULT_DURATION_SECS: u32 = 5;
-pub(crate) const DEFAULT_UDP_RATE_MBPS: f64 = 10.0;
+pub(crate) const DEFAULT_UDP_RATE_MBPS: f64 = 100.0;
 pub(crate) const UDP_PAYLOAD_BYTES: u32 = 1200;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,8 +96,18 @@ pub(crate) fn payload_cap_mbps(tier: &Tier, path: Path, direction: Direction) ->
     }
 }
 
-pub(crate) fn udp_rate_mbps(selected: f64, tier: &Tier, direction: Direction) -> f64 {
-    selected.min(payload_cap_mbps(tier, Path::Llg, direction))
+pub(crate) fn udp_rate_mbps(
+    slowest_tcp_mbps: Option<f64>,
+    ceiling_mbps: f64,
+    tier: &Tier,
+    direction: Direction,
+) -> f64 {
+    let cap = payload_cap_mbps(tier, Path::Llg, direction);
+    let target = slowest_tcp_mbps
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value * TEST_HEADROOM)
+        .unwrap_or(ceiling_mbps);
+    target.min(ceiling_mbps).min(cap).max(0.1)
 }
 
 pub(crate) fn server_wireguard_addr(wg: &WgConfig) -> Result<String, String> {
@@ -328,86 +338,113 @@ impl BenchmarkReport {
     }
 }
 
+fn slowest_measured(
+    direct: &BTreeMap<Metric, Result<f64, String>>,
+    llg: &BTreeMap<Metric, Result<f64, String>>,
+    metric: Metric,
+) -> Option<f64> {
+    [direct.get(&metric), llg.get(&metric)]
+        .into_iter()
+        .flatten()
+        .filter_map(|result| result.as_ref().ok().copied())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+}
+
 fn execute_suite(
     tier: Tier,
     options: &BenchmarkOptions,
     query: &mut dyn FnMut(Path, TestKind, Direction, f64) -> Result<String, String>,
     progress: &mut dyn FnMut(String),
 ) -> BenchmarkReport {
-    let effective_udp_upload_mbps = udp_rate_mbps(options.udp_rate_mbps, &tier, Direction::Upload);
-    let effective_udp_download_mbps =
-        udp_rate_mbps(options.udp_rate_mbps, &tier, Direction::Download);
-    let tests = [
-        (Path::Direct, TestKind::TcpThroughput, Direction::Upload),
-        (Path::Direct, TestKind::TcpThroughput, Direction::Download),
-        (Path::Direct, TestKind::UdpLossJitter, Direction::Upload),
-        (Path::Direct, TestKind::UdpLossJitter, Direction::Download),
-        (Path::Llg, TestKind::TcpThroughput, Direction::Upload),
-        (Path::Llg, TestKind::TcpThroughput, Direction::Download),
-        (Path::Llg, TestKind::UdpLossJitter, Direction::Upload),
-        (Path::Llg, TestKind::UdpLossJitter, Direction::Download),
-    ];
     let mut direct = BTreeMap::new();
     let mut llg = BTreeMap::new();
-    for (index, (path, kind, direction)) in tests.iter().copied().enumerate() {
+    let tcp_tests = [
+        (Path::Direct, Direction::Upload),
+        (Path::Direct, Direction::Download),
+        (Path::Llg, Direction::Upload),
+        (Path::Llg, Direction::Download),
+    ];
+    for (offset, (path, direction)) in tcp_tests.iter().copied().enumerate() {
         let path_label = match path {
             Path::Direct => "Direct",
             Path::Llg => "Via LLG",
         };
-        let kind_label = match kind {
-            TestKind::TcpThroughput => "TCP",
-            TestKind::UdpLossJitter => "UDP",
-        };
         progress(format!(
-            "Running {} of 8: {} — {} {}",
-            index + 1,
+            "Running {} of 8: {} — TCP {}",
+            offset + 1,
             path_label,
-            kind_label,
             direction.label()
         ));
-        let rate = match kind {
-            TestKind::TcpThroughput => payload_cap_mbps(&tier, path, direction),
-            TestKind::UdpLossJitter => match direction {
-                Direction::Upload => effective_udp_upload_mbps,
-                Direction::Download => effective_udp_download_mbps,
-            },
+        let rate = payload_cap_mbps(&tier, path, direction);
+        let raw = query(path, TestKind::TcpThroughput, direction, rate);
+        let metric = match direction {
+            Direction::Upload => Metric::UploadTcp,
+            Direction::Download => Metric::DownloadTcp,
         };
-        let raw = query(path, kind, direction, rate);
+        let outcome = match raw {
+            Ok(json) => parse_tcp_result(&json, direction),
+            Err(err) => Err(err),
+        };
+        match path {
+            Path::Direct => direct.insert(metric, outcome),
+            Path::Llg => llg.insert(metric, outcome),
+        };
+    }
+
+    let slowest_upload = slowest_measured(&direct, &llg, Metric::UploadTcp);
+    let slowest_download = slowest_measured(&direct, &llg, Metric::DownloadTcp);
+    let effective_udp_upload_mbps =
+        udp_rate_mbps(slowest_upload, options.udp_rate_mbps, &tier, Direction::Upload);
+    let effective_udp_download_mbps = udp_rate_mbps(
+        slowest_download,
+        options.udp_rate_mbps,
+        &tier,
+        Direction::Download,
+    );
+
+    let udp_tests = [
+        (Path::Direct, Direction::Upload),
+        (Path::Direct, Direction::Download),
+        (Path::Llg, Direction::Upload),
+        (Path::Llg, Direction::Download),
+    ];
+    for (offset, (path, direction)) in udp_tests.iter().copied().enumerate() {
+        let path_label = match path {
+            Path::Direct => "Direct",
+            Path::Llg => "Via LLG",
+        };
+        progress(format!(
+            "Running {} of 8: {} — UDP {}",
+            offset + 5,
+            path_label,
+            direction.label()
+        ));
+        let rate = match direction {
+            Direction::Upload => effective_udp_upload_mbps,
+            Direction::Download => effective_udp_download_mbps,
+        };
+        let raw = query(path, TestKind::UdpLossJitter, direction, rate);
+        let outcome = match raw {
+            Ok(json) => parse_udp_result(&json),
+            Err(err) => Err(err),
+        };
+        let (loss_metric, jitter_metric) = match direction {
+            Direction::Upload => (Metric::UploadLoss, Metric::UploadJitter),
+            Direction::Download => (Metric::DownloadLoss, Metric::DownloadJitter),
+        };
         let target = match path {
             Path::Direct => &mut direct,
             Path::Llg => &mut llg,
         };
-        match kind {
-            TestKind::TcpThroughput => {
-                let metric = match direction {
-                    Direction::Upload => Metric::UploadTcp,
-                    Direction::Download => Metric::DownloadTcp,
-                };
-                let outcome = match raw {
-                    Ok(json) => parse_tcp_result(&json, direction),
-                    Err(err) => Err(err),
-                };
-                target.insert(metric, outcome);
+        match outcome {
+            Ok(udp) => {
+                target.insert(loss_metric, Ok(udp.loss_percent));
+                target.insert(jitter_metric, Ok(udp.jitter_ms));
             }
-            TestKind::UdpLossJitter => {
-                let outcome = match raw {
-                    Ok(json) => parse_udp_result(&json),
-                    Err(err) => Err(err),
-                };
-                let (loss_metric, jitter_metric) = match direction {
-                    Direction::Upload => (Metric::UploadLoss, Metric::UploadJitter),
-                    Direction::Download => (Metric::DownloadLoss, Metric::DownloadJitter),
-                };
-                match outcome {
-                    Ok(udp) => {
-                        target.insert(loss_metric, Ok(udp.loss_percent));
-                        target.insert(jitter_metric, Ok(udp.jitter_ms));
-                    }
-                    Err(err) => {
-                        target.insert(loss_metric, Err(err.clone()));
-                        target.insert(jitter_metric, Err(err));
-                    }
-                }
+            Err(err) => {
+                target.insert(loss_metric, Err(err.clone()));
+                target.insert(jitter_metric, Err(err));
             }
         }
     }
@@ -643,14 +680,37 @@ mod tests {
     }
 
     #[test]
-    fn udp_rate_is_clamped_to_tunnel_direction_cap() {
+    fn udp_rate_uses_95_percent_of_slowest_link_and_ceiling_and_cap() {
         let default = Tier { client: 0, server: 1 };
-        assert_eq!(udp_rate_mbps(100.0, &default, Direction::Upload), 95.0);
-        assert_eq!(udp_rate_mbps(100.0, &default, Direction::Download), 47.5);
-        assert_eq!(udp_rate_mbps(10.0, &default, Direction::Download), 10.0);
+        assert_eq!(
+            udp_rate_mbps(None, 100.0, &default, Direction::Upload),
+            95.0
+        );
+        assert_eq!(
+            udp_rate_mbps(None, 100.0, &default, Direction::Download),
+            47.5
+        );
+        assert_eq!(
+            udp_rate_mbps(None, 10.0, &default, Direction::Download),
+            10.0
+        );
+        assert_eq!(
+            udp_rate_mbps(Some(30.0), 100.0, &default, Direction::Upload),
+            28.5
+        );
+        assert_eq!(
+            udp_rate_mbps(Some(30.0), 20.0, &default, Direction::Upload),
+            20.0
+        );
         let heavy = Tier { client: 3, server: 3 };
-        assert!((udp_rate_mbps(100.0, &heavy, Direction::Upload) - 95.0 / 11.0).abs() < 1e-9);
-        assert!((udp_rate_mbps(5.0, &heavy, Direction::Upload) - 5.0).abs() < 1e-9);
+        assert!(
+            (udp_rate_mbps(Some(100.0), 100.0, &heavy, Direction::Upload) - 95.0 / 11.0).abs()
+                < 1e-9
+        );
+        assert_eq!(
+            udp_rate_mbps(Some(5.0), 100.0, &heavy, Direction::Upload),
+            4.75
+        );
     }
 
     #[test]
@@ -829,8 +889,8 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(report.tier, tier);
-        assert_eq!(report.effective_udp_upload_mbps, 95.0);
-        assert_eq!(report.effective_udp_download_mbps, 47.5);
+        assert_eq!(report.effective_udp_upload_mbps, 90.25);
+        assert_eq!(report.effective_udp_download_mbps, 45.125);
         assert_eq!(report.direct[&Metric::UploadTcp].as_ref().unwrap(), &95.0);
         assert_eq!(report.direct[&Metric::DownloadTcp].as_ref().unwrap(), &95.0);
         assert_eq!(report.llg[&Metric::UploadTcp].as_ref().unwrap(), &95.0);
@@ -844,12 +904,56 @@ mod tests {
         assert_eq!(calls.len(), 8);
         assert_eq!(calls[0], (Path::Direct, TestKind::TcpThroughput, Direction::Upload, 95.0));
         assert_eq!(calls[1], (Path::Direct, TestKind::TcpThroughput, Direction::Download, 95.0));
-        assert_eq!(calls[2], (Path::Direct, TestKind::UdpLossJitter, Direction::Upload, 95.0));
-        assert_eq!(calls[3], (Path::Direct, TestKind::UdpLossJitter, Direction::Download, 47.5));
-        assert_eq!(calls[4], (Path::Llg, TestKind::TcpThroughput, Direction::Upload, 95.0));
-        assert_eq!(calls[5], (Path::Llg, TestKind::TcpThroughput, Direction::Download, 47.5));
-        assert_eq!(calls[6], (Path::Llg, TestKind::UdpLossJitter, Direction::Upload, 95.0));
-        assert_eq!(calls[7], (Path::Llg, TestKind::UdpLossJitter, Direction::Download, 47.5));
+        assert_eq!(calls[2], (Path::Llg, TestKind::TcpThroughput, Direction::Upload, 95.0));
+        assert_eq!(calls[3], (Path::Llg, TestKind::TcpThroughput, Direction::Download, 47.5));
+        assert_eq!(calls[4], (Path::Direct, TestKind::UdpLossJitter, Direction::Upload, 90.25));
+        assert_eq!(calls[5], (Path::Direct, TestKind::UdpLossJitter, Direction::Download, 45.125));
+        assert_eq!(calls[6], (Path::Llg, TestKind::UdpLossJitter, Direction::Upload, 90.25));
+        assert_eq!(calls[7], (Path::Llg, TestKind::UdpLossJitter, Direction::Download, 45.125));
+    }
+
+    #[test]
+    fn execute_suite_uses_slowest_measured_path_for_udp_rate() {
+        let tier = Tier { client: 0, server: 0 };
+        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 100.0 };
+        let mut calls: Vec<(Path, TestKind, Direction, f64)> = Vec::new();
+        let report = execute_suite(
+            tier,
+            &options,
+            &mut |path, kind, direction, rate| {
+                calls.push((path, kind, direction, rate));
+                match kind {
+                    TestKind::TcpThroughput => {
+                        let measured = match (path, direction) {
+                            (Path::Direct, Direction::Upload) => 30.0,
+                            (Path::Llg, Direction::Upload) => 20.0,
+                            (Path::Direct, Direction::Download) => 50.0,
+                            (Path::Llg, Direction::Download) => 45.0,
+                        };
+                        Ok(format!(
+                            r#"{{"end":{{"sum_received":{{"bits_per_second":{}}}}}}}"#,
+                            measured * 1_000_000.0
+                        ))
+                    }
+                    TestKind::UdpLossJitter => {
+                        Ok(r#"{"end":{"sum":{"jitter_ms":0.5,"lost_percent":0.0,"packets":100}}}"#.to_string())
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+        assert_eq!(report.effective_udp_upload_mbps, 19.0);
+        assert_eq!(report.effective_udp_download_mbps, 42.75);
+        let udp_calls: Vec<(Path, Direction, f64)> = calls
+            .into_iter()
+            .filter(|(_, kind, _, _)| *kind == TestKind::UdpLossJitter)
+            .map(|(path, _, direction, rate)| (path, direction, rate))
+            .collect();
+        assert_eq!(udp_calls.len(), 4);
+        assert!(udp_calls.iter().all(|(_, direction, rate)| match direction {
+            Direction::Upload => (*rate - 19.0).abs() < 1e-9,
+            Direction::Download => (*rate - 42.75).abs() < 1e-9,
+        }));
     }
 
     #[test]

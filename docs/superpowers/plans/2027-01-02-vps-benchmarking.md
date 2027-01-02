@@ -15,7 +15,7 @@
 - Repositories: `/home/snake/Projects/llg` (client) and `/home/snake/Projects/llg-server` (server). Commit in each repo separately.
 - Benchmark port is `5201` for both public direct and tunneled access; no user-entered host/port.
 - Server cap is **100 Mbps per outer client flow separately for upload and download**, counting WireGuard, UDPspeeder FEC, IP/UDP headers and port-5201 traffic. It covers LLG client paths and benchmark port `5201`, not Grafana/npm/SSH.
-- Client benchmark target is **95% of cap** for headroom: Direct TCP cap `95 Mbps`; Via LLG per-direction cap `95 / (N + 1)` Mbps from the active `C`/`S` FEC tier; UDP uses `min(selected_udp_rate, 95 / (N + 1))` for both Direct and Via LLG. Defaults: duration `5 s` (selectable `3`/`5`/`10`), UDP rate `10 Mbps` (`1..=100`), UDP payload `1200` bytes, one stream.
+- Client benchmark target is **95% of cap** for headroom: Direct TCP cap `95 Mbps`; Via LLG per-direction cap `95 / (N + 1)` Mbps from the active `C`/`S` FEC tier; UDP uses `min(UDP max-rate ceiling, 95% of slowest measured Direct/Via LLG TCP path in that direction, 95 / (N + 1))` for both Direct and Via LLG. Defaults: duration `5 s` (selectable `3`/`5`/`10`), UDP max-rate ceiling `100 Mbps` (`1..=100`), UDP payload `1200` bytes, one stream.
 - Tunnel target is the first host `.1` of the first IPv4 address in the imported WireGuard config's /24 (deployed config `10.6.0.2/32` -> `10.6.0.1:5201`); direct target is `WgConfig::resolve_vps_addr():5201`.
 - `iperf3` version is `3.22.2`. Linux static asset `iperf3-amd64` SHA-256 `49aea7c73f051ad9945c8e46d24a545ea0e63358ab125ef158cd2097c9c87342`; Windows `iperf3-amd64-win.zip` SHA-256 `2055f4f6db0868570ea5e5465c25209e3b481d382bcbd4bc99512ea831f5e2ef`; server official tarball SHA-256 `b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4`.
 - **Do not add `raw` archive entries to the shared remote runtime manifests** (`runtime-manifest.json`, `runtime-manifest-windows.json`); older LLG clients must still parse them. Keep `iperf3` in separate embedded benchmark manifest files merged only by the new client.
@@ -471,7 +471,7 @@ Run `bash rust/build.sh` (or documented build command from `docs/building.md`), 
 Use the existing Linux LLG home (`~/.local/share/llg`) with imported config (`10.6.0.2/32` endpoint `llg01...:33820`) and current tier `C1-S1`.
 - Launch the new Linux binary on the primary monitor. On the Benchmarks tab click **Set up benchmark support** if `iperf3` is missing; verify `iperf3` downloads, SHA-verifies, and installs.
 - Start LLG; open Benchmarks; confirm VPS target, active tier `C1-S1`, and effective caps (upload `95/2=47.5`, download `95/2=47.5`; verify displayed values match formula).
-- Run benchmark (default 5 s/10 Mbps); confirm all eight tests complete and table shows Direct `≈95 Mbps` TCP caps and Via LLG `≈47.5 Mbps` TCP caps (or server-limited values), plus UDP loss/jitter, no errors.
+- Run benchmark (default 5 s, UDP auto = 95% of slowest measured TCP path per direction); confirm all eight tests complete and table shows Direct `≈95 Mbps` TCP caps and Via LLG `≈47.5 Mbps` TCP caps (or server-limited values), plus UDP loss/jitter at the automatic rates, no errors.
 - Verify server limiter counters increase and no unexpected settings/app changes (`llg-settings.json` unchanged); cancel a second run mid-way and confirm clear canceled message/no orphan `iperf3` process.
 - Optionally exercise `C0-S1` or `C0-S0` via restart if time permits, checking caps update. Restore original `C1-S1` settings/config if changed.
 
