@@ -112,7 +112,6 @@ pub enum Action {
     ExportDiagnostics(Option<PathBuf>),
     RunBenchmark {
         duration_secs: u32,
-        udp_rate_mbps: f64,
     },
 }
 
@@ -225,17 +224,13 @@ fn format_benchmark_mbps(value: f64) -> String {
     }
 }
 
-fn benchmark_cap_summary(tier: &Tier, udp_ceiling_mbps: f64) -> String {
+fn benchmark_cap_summary(tier: &Tier) -> String {
     let tcp_upload = benchmark::payload_cap_mbps(tier, Direction::Upload);
     let tcp_download = benchmark::payload_cap_mbps(tier, Direction::Download);
-    let udp_upload = benchmark::udp_rate_mbps(None, udp_ceiling_mbps, tier, Direction::Upload);
-    let udp_download = benchmark::udp_rate_mbps(None, udp_ceiling_mbps, tier, Direction::Download);
     format!(
-        "TCP caps: {} Mbps upload / {} Mbps download; UDP max: {} Mbps upload / {} Mbps download.",
+        "TCP caps: {} Mbps upload / {} Mbps download; UDP uses 90% of measured TCP throughput per direction.",
         format_benchmark_mbps(tcp_upload),
         format_benchmark_mbps(tcp_download),
-        format_benchmark_mbps(udp_upload),
-        format_benchmark_mbps(udp_download),
     )
 }
 
@@ -474,14 +469,8 @@ fn run_action_inner_with_cancel(
                 diagnostics::export_diagnostics(layout, manifest, &current, destination.as_deref())?;
             Ok(ActionOutcome::DiagnosticsExported(path))
         }
-        Action::RunBenchmark {
-            duration_secs,
-            udp_rate_mbps,
-        } => {
-            let options = BenchmarkOptions {
-                duration_secs,
-                udp_rate_mbps,
-            };
+        Action::RunBenchmark { duration_secs } => {
+            let options = BenchmarkOptions { duration_secs };
             let iperf3_ready = manifest
                 .components
                 .get("iperf3")
@@ -557,7 +546,6 @@ struct LlgApp {
     benchmark_thread: Option<thread::JoinHandle<()>>,
     active_tab: Tab,
     benchmark_duration_secs: u32,
-    benchmark_udp_rate: String,
     benchmark_history: Vec<BenchmarkReport>,
     traffic: Option<TrafficSnapshot>,
     last_traffic_check: Option<Instant>,
@@ -617,7 +605,6 @@ impl LlgApp {
             benchmark_thread: None,
             active_tab: Tab::Config,
             benchmark_duration_secs: benchmark::DEFAULT_DURATION_SECS,
-            benchmark_udp_rate: format!("{:.0}", benchmark::DEFAULT_UDP_RATE_MBPS),
             benchmark_history: Vec::new(),
             traffic: None,
             last_traffic_check: None,
@@ -1773,7 +1760,7 @@ impl LlgApp {
                     egui::ComboBox::from_id_salt("benchmark_duration")
                         .selected_text(format!("{} s", self.benchmark_duration_secs))
                         .show_ui(ui, |ui| {
-                            for duration in [3, 5, 10] {
+                            for duration in [3, 5, 10, 30] {
                                 ui.selectable_value(
                                     &mut self.benchmark_duration_secs,
                                     duration,
@@ -1782,26 +1769,11 @@ impl LlgApp {
                             }
                         });
                 });
-                ui.horizontal(|ui| {
-                    ui.label("UDP max rate (Mbps):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.benchmark_udp_rate)
-                            .desired_width(60.0),
-                    );
-                });
             });
-            let parsed_rate = self
-                .benchmark_udp_rate
-                .trim()
-                .parse::<f64>()
-                .ok();
-            let summary_rate = parsed_rate
-                .filter(|rate| rate.is_finite() && *rate >= 0.0)
-                .unwrap_or(benchmark::DEFAULT_UDP_RATE_MBPS);
-            ui.label(benchmark_cap_summary(&tier, summary_rate));
-            ui.label("UDP tests use 95% of the measured TCP throughput for each direction, up to this ceiling and the tier/server cap.");
+            ui.label(benchmark_cap_summary(&tier));
+            ui.label("UDP tests use 90% of the measured TCP throughput for each direction, bounded by the tier/server cap.");
             ui.label("Baseline: set C0-S0, restart LLG, and run; then raise tiers, restart LLG, and rerun to build the ladder.");
-            ui.label("The VPS caps each client at 100 Mbps per direction including FEC; tests target 95% for headroom.");
+            ui.label("The VPS caps each client at 100 Mbps per direction including FEC; TCP tests target 95% for headroom.");
             if !running {
                 ui.label("Start LLG to benchmark through the tunnel.");
             }
@@ -1811,28 +1783,18 @@ impl LlgApp {
                 .add_enabled(run_enabled, egui::Button::new("Run benchmark"))
                 .clicked()
             {
-                match parsed_rate {
-                    Some(rate) => {
-                        let options = BenchmarkOptions {
-                            duration_secs: self.benchmark_duration_secs,
-                            udp_rate_mbps: rate,
-                        };
-                        if let Err(err) = options.validate() {
-                            self.error = Some(err);
-                        } else {
-                            self.start_worker(
-                                Action::RunBenchmark {
-                                    duration_secs: options.duration_secs,
-                                    udp_rate_mbps: options.udp_rate_mbps,
-                                },
-                                ctx,
-                            );
-                        }
-                    }
-                    None => {
-                        self.error =
-                            Some("UDP max rate must be between 1 and 100 Mbps.".to_string());
-                    }
+                let options = BenchmarkOptions {
+                    duration_secs: self.benchmark_duration_secs,
+                };
+                if let Err(err) = options.validate() {
+                    self.error = Some(err);
+                } else {
+                    self.start_worker(
+                        Action::RunBenchmark {
+                            duration_secs: options.duration_secs,
+                        },
+                        ctx,
+                    );
                 }
             }
             if self.busy {
@@ -2554,17 +2516,13 @@ mod tests {
     fn benchmark_cap_summary_matches_tier_formula() {
         let default = Tier { client: 0, server: 1 };
         assert_eq!(
-            benchmark_cap_summary(&default, 100.0),
-            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP max: 95.0 Mbps upload / 47.5 Mbps download."
+            benchmark_cap_summary(&default),
+            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP uses 90% of measured TCP throughput per direction."
         );
         let heavy = Tier { client: 3, server: 3 };
         assert_eq!(
-            benchmark_cap_summary(&heavy, 100.0),
-            "TCP caps: 9.50 Mbps upload / 9.50 Mbps download; UDP max: 9.50 Mbps upload / 9.50 Mbps download."
-        );
-        assert_eq!(
-            benchmark_cap_summary(&default, 10.0),
-            "TCP caps: 95.0 Mbps upload / 47.5 Mbps download; UDP max: 10.0 Mbps upload / 10.0 Mbps download."
+            benchmark_cap_summary(&heavy),
+            "TCP caps: 9.50 Mbps upload / 9.50 Mbps download; UDP uses 90% of measured TCP throughput per direction."
         );
     }
 
@@ -2666,7 +2624,7 @@ mod tests {
 
     #[test]
     fn benchmark_start_validation_and_action_refusal() {
-        let options = crate::benchmark::BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 10.0 };
+        let options = crate::benchmark::BenchmarkOptions { duration_secs: 5 };
         assert!(validate_benchmark_start(false, true, true, &options).unwrap_err().to_lowercase().contains("running"));
         assert!(validate_benchmark_start(true, false, true, &options).unwrap_err().to_lowercase().contains("config"));
         assert!(validate_benchmark_start(true, true, false, &options).unwrap_err().to_lowercase().contains("iperf3"));
@@ -2677,7 +2635,7 @@ mod tests {
         let engine = Arc::new(Engine::new(layout.clone()).unwrap());
         let manifest = Manifest::embedded().unwrap();
         let err = run_action_inner(
-            Action::RunBenchmark { duration_secs: 5, udp_rate_mbps: 10.0 },
+            Action::RunBenchmark { duration_secs: 5 },
             &layout,
             &manifest,
             &engine,

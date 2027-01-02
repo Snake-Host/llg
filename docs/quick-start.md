@@ -82,7 +82,7 @@ Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload
 
 ## Benchmarking
 
-After setup and with LLG running, open **Benchmarks** and click **Run benchmark** (install `iperf3` with **Set up benchmark support** if prompted). The `iperf3` endpoint is reachable only through WireGuard—do not open TCP/UDP `5201` on the cloud firewall. Set **C0-S0**, restart LLG, and run as the baseline; then raise tiers, restart LLG, and rerun to build the in-memory tier ladder. The VPS caps each client at 100 Mbps per direction including FEC, so LLG targets 95% of that cap and shows reduced effective rates at higher FEC tiers. UDP loss/jitter tests automatically use 95% of the measured tunnel TCP throughput for each direction (bounded by the UDP max-rate ceiling, default 100 Mbps). Results are in memory only.
+After setup and with LLG running, open **Benchmarks** and click **Run benchmark** (install `iperf3` with **Set up benchmark support** if prompted). The `iperf3` endpoint is reachable only through WireGuard—do not open TCP/UDP `5201` on the cloud firewall. Set **C0-S0**, restart LLG, and run as the baseline; then raise tiers, restart LLG, and rerun to build the in-memory tier ladder. The VPS caps each client at 100 Mbps per direction including FEC, so LLG targets 95% of that cap and shows reduced effective rates at higher FEC tiers. UDP loss/jitter tests automatically use 90% of the measured tunnel TCP throughput for each direction. Results are in memory only.
 
 ## Next steps
 

@@ -80,7 +80,7 @@ The **Benchmarks** tab measures the active LLG tunnel tier with a bundled, verif
 
 - **Manual tier ladder:** set **C0-S0** in Config, click **Restart LLG**, and run the benchmark as your baseline. Then raise tiers (for example `C1-S1`, `C2-S2`, …), restart LLG, and rerun. Results accumulate in memory for the session, keyed by tier; **Clear results** resets them. Pending tier changes must be applied with **Restart LLG** before benchmarking.
 - The VPS must run the updated `llg-server` stack, which exposes `iperf3` on TCP/UDP `5201` only on the WireGuard server address and caps every outer client flow at **100 Mbps upload and 100 Mbps download separately, including WireGuard/FEC/header overhead**. Do not open TCP/UDP `5201` on the cloud firewall; remove any rule that was opened for the old public endpoint.
-- TCP tests target 95% of the tier/server cap (`95 ÷ (N + 1)` Mbps for the active direction's `1:N` FEC tier). UDP tests run after TCP and target **95% of the measured TCP throughput for each direction**, bounded by the UDP max-rate ceiling (default 100 Mbps) and the tier/server cap; the tab shows the effective rates.
+- TCP tests target 95% of the tier/server cap (`95 ÷ (N + 1)` Mbps for the active direction's `1:N` FEC tier). UDP tests run after TCP and target **90% of the measured TCP throughput for each direction**, bounded by the tier/server cap; the tab shows the effective rates.
 - Loss and jitter are measured after FEC, as routed game traffic sees it; throughput includes tunnel/FEC overhead. A missing/outdated server or busy endpoint reports an error instead of a misleading result. Results stay in memory only and are not saved or uploaded.
 
 ## Documentation

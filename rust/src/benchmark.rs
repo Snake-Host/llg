@@ -20,25 +20,19 @@ use std::time::{Duration, Instant};
 pub(crate) const BENCHMARK_PORT: u16 = 5201;
 pub(crate) const CLIENT_CAP_MBPS: f64 = 100.0;
 pub(crate) const TEST_HEADROOM: f64 = 0.95;
+pub(crate) const UDP_RATE_FACTOR: f64 = 0.90;
 pub(crate) const DEFAULT_DURATION_SECS: u32 = 5;
-pub(crate) const DEFAULT_UDP_RATE_MBPS: f64 = 100.0;
 pub(crate) const UDP_PAYLOAD_BYTES: u32 = 1200;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BenchmarkOptions {
     pub duration_secs: u32,
-    pub udp_rate_mbps: f64,
 }
 
 impl BenchmarkOptions {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !matches!(self.duration_secs, 3 | 5 | 10) {
-            return Err("Test duration must be 3, 5, or 10 seconds.".to_string());
-        }
-        if !self.udp_rate_mbps.is_finite()
-            || !(1.0..=100.0).contains(&self.udp_rate_mbps)
-        {
-            return Err("UDP rate must be between 1 and 100 Mbps.".to_string());
+        if !matches!(self.duration_secs, 3 | 5 | 10 | 30) {
+            return Err("Test duration must be 3, 5, 10, or 30 seconds.".to_string());
         }
         Ok(())
     }
@@ -87,16 +81,15 @@ pub(crate) fn payload_cap_mbps(tier: &Tier, direction: Direction) -> f64 {
 
 pub(crate) fn udp_rate_mbps(
     measured_tcp_mbps: Option<f64>,
-    ceiling_mbps: f64,
     tier: &Tier,
     direction: Direction,
 ) -> f64 {
     let cap = payload_cap_mbps(tier, direction);
     let target = measured_tcp_mbps
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value * TEST_HEADROOM)
-        .unwrap_or(ceiling_mbps);
-    target.min(ceiling_mbps).min(cap).max(0.1)
+        .map(|value| value * UDP_RATE_FACTOR)
+        .unwrap_or(cap);
+    target.min(cap).max(0.1)
 }
 
 pub(crate) fn server_wireguard_addr(wg: &WgConfig) -> Result<String, String> {
@@ -349,18 +342,10 @@ fn execute_suite(
 
     let measured_upload = measured_metric(&metrics, Metric::UploadTcp);
     let measured_download = measured_metric(&metrics, Metric::DownloadTcp);
-    let effective_udp_upload_mbps = udp_rate_mbps(
-        measured_upload,
-        options.udp_rate_mbps,
-        &tier,
-        Direction::Upload,
-    );
-    let effective_udp_download_mbps = udp_rate_mbps(
-        measured_download,
-        options.udp_rate_mbps,
-        &tier,
-        Direction::Download,
-    );
+    let effective_udp_upload_mbps =
+        udp_rate_mbps(measured_upload, &tier, Direction::Upload);
+    let effective_udp_download_mbps =
+        udp_rate_mbps(measured_download, &tier, Direction::Download);
 
     let udp_tests = [Direction::Upload, Direction::Download];
     for (offset, direction) in udp_tests.iter().copied().enumerate() {
@@ -609,50 +594,27 @@ mod tests {
     }
 
     #[test]
-    fn udp_rate_uses_95_percent_of_slowest_link_and_ceiling_and_cap() {
+    fn udp_rate_uses_90_percent_of_measured_throughput_and_cap() {
         let default = Tier { client: 0, server: 1 };
-        assert_eq!(
-            udp_rate_mbps(None, 100.0, &default, Direction::Upload),
-            95.0
-        );
-        assert_eq!(
-            udp_rate_mbps(None, 100.0, &default, Direction::Download),
-            47.5
-        );
-        assert_eq!(
-            udp_rate_mbps(None, 10.0, &default, Direction::Download),
-            10.0
-        );
-        assert_eq!(
-            udp_rate_mbps(Some(30.0), 100.0, &default, Direction::Upload),
-            28.5
-        );
-        assert_eq!(
-            udp_rate_mbps(Some(30.0), 20.0, &default, Direction::Upload),
-            20.0
-        );
+        assert_eq!(udp_rate_mbps(None, &default, Direction::Upload), 95.0);
+        assert_eq!(udp_rate_mbps(None, &default, Direction::Download), 47.5);
+        assert_eq!(udp_rate_mbps(Some(30.0), &default, Direction::Upload), 27.0);
+        assert_eq!(udp_rate_mbps(Some(10.0), &default, Direction::Download), 9.0);
         let heavy = Tier { client: 3, server: 3 };
         assert!(
-            (udp_rate_mbps(Some(100.0), 100.0, &heavy, Direction::Upload) - 95.0 / 10.0).abs()
-                < 1e-9
+            (udp_rate_mbps(Some(100.0), &heavy, Direction::Upload) - 95.0 / 10.0).abs() < 1e-9
         );
-        assert_eq!(
-            udp_rate_mbps(Some(5.0), 100.0, &heavy, Direction::Upload),
-            4.75
-        );
+        assert_eq!(udp_rate_mbps(Some(5.0), &heavy, Direction::Upload), 4.5);
     }
 
     #[test]
-    fn options_validate_duration_and_udp_rate() {
-        assert!(BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 10.0 }.validate().is_ok());
-        for duration in [3, 5, 10] {
-            assert!(BenchmarkOptions { duration_secs: duration, udp_rate_mbps: 1.0 }.validate().is_ok());
+    fn options_validate_duration() {
+        assert!(BenchmarkOptions { duration_secs: 5 }.validate().is_ok());
+        for duration in [3, 5, 10, 30] {
+            assert!(BenchmarkOptions { duration_secs: duration }.validate().is_ok());
         }
         for duration in [0, 1, 4, 15] {
-            assert!(BenchmarkOptions { duration_secs: duration, udp_rate_mbps: 10.0 }.validate().is_err());
-        }
-        for rate in [0.0, -1.0, 0.99, 100.1, f64::NAN, f64::INFINITY] {
-            assert!(BenchmarkOptions { duration_secs: 5, udp_rate_mbps: rate }.validate().is_err(), "rate {rate}");
+            assert!(BenchmarkOptions { duration_secs: duration }.validate().is_err());
         }
     }
 
@@ -806,7 +768,7 @@ mod tests {
     #[test]
     fn execute_suite_populates_all_metrics_and_clamps_rates() {
         let tier = Tier { client: 0, server: 1 };
-        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 100.0 };
+        let options = BenchmarkOptions { duration_secs: 5 };
         let mut calls: Vec<(TestKind, Direction, f64)> = Vec::new();
         let report = execute_suite(
             tier,
@@ -826,8 +788,8 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(report.tier, tier);
-        assert_eq!(report.effective_udp_upload_mbps, 90.25);
-        assert_eq!(report.effective_udp_download_mbps, 45.125);
+        assert_eq!(report.effective_udp_upload_mbps, 85.5);
+        assert_eq!(report.effective_udp_download_mbps, 42.75);
         assert_eq!(report.metrics[&Metric::UploadTcp].as_ref().unwrap(), &95.0);
         assert_eq!(report.metrics[&Metric::DownloadTcp].as_ref().unwrap(), &47.5);
         assert_eq!(report.metrics[&Metric::UploadLoss].as_ref().unwrap(), &2.0);
@@ -837,14 +799,14 @@ mod tests {
         assert_eq!(calls.len(), 4);
         assert_eq!(calls[0], (TestKind::TcpThroughput, Direction::Upload, 95.0));
         assert_eq!(calls[1], (TestKind::TcpThroughput, Direction::Download, 47.5));
-        assert_eq!(calls[2], (TestKind::UdpLossJitter, Direction::Upload, 90.25));
-        assert_eq!(calls[3], (TestKind::UdpLossJitter, Direction::Download, 45.125));
+        assert_eq!(calls[2], (TestKind::UdpLossJitter, Direction::Upload, 85.5));
+        assert_eq!(calls[3], (TestKind::UdpLossJitter, Direction::Download, 42.75));
     }
 
     #[test]
-    fn execute_suite_uses_95_percent_of_measured_throughput_for_udp_rate() {
+    fn execute_suite_uses_90_percent_of_measured_throughput_for_udp_rate() {
         let tier = Tier { client: 0, server: 0 };
-        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 100.0 };
+        let options = BenchmarkOptions { duration_secs: 5 };
         let mut calls: Vec<(TestKind, Direction, f64)> = Vec::new();
         let report = execute_suite(
             tier,
@@ -869,22 +831,22 @@ mod tests {
             },
             &mut |_| {},
         );
-        assert_eq!(report.effective_udp_upload_mbps, 28.5);
-        assert_eq!(report.effective_udp_download_mbps, 47.5);
+        assert_eq!(report.effective_udp_upload_mbps, 27.0);
+        assert_eq!(report.effective_udp_download_mbps, 45.0);
         let udp_calls: Vec<(Direction, f64)> = calls
             .into_iter()
             .filter(|(kind, _, _)| *kind == TestKind::UdpLossJitter)
             .map(|(_, direction, rate)| (direction, rate))
             .collect();
         assert_eq!(udp_calls.len(), 2);
-        assert_eq!(udp_calls[0], (Direction::Upload, 28.5));
-        assert_eq!(udp_calls[1], (Direction::Download, 47.5));
+        assert_eq!(udp_calls[0], (Direction::Upload, 27.0));
+        assert_eq!(udp_calls[1], (Direction::Download, 45.0));
     }
 
     #[test]
     fn execute_suite_isolates_one_failed_udp_run_and_continues() {
         let tier = Tier { client: 3, server: 3 };
-        let options = BenchmarkOptions { duration_secs: 3, udp_rate_mbps: 100.0 };
+        let options = BenchmarkOptions { duration_secs: 3 };
         let mut calls = 0;
         let report = execute_suite(
             tier,
@@ -959,7 +921,7 @@ mod tests {
             schema: 1,
             components: std::collections::BTreeMap::new(),
         };
-        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 10.0 };
+        let options = BenchmarkOptions { duration_secs: 5 };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let err = run_comparison(
             &layout,

@@ -19,8 +19,8 @@ The Direct-vs-Via-LLG comparison is therefore replaced by a tunnel-only
   rerun. Results accumulate in memory for the session keyed by `Cx-Sy`, with a
   **Clear results** action.
 - Each run performs 4 tests (TCP upload/download then UDP upload/download).
-  UDP still targets 95% of that tier's measured TCP throughput per direction,
-  bounded by the UDP max-rate ceiling and tier/server cap.
+  UDP targets 90% of that tier's measured TCP throughput per direction,
+  bounded by the tier/server cap (no separate UDP max-rate field).
 - Server per-client 100 Mbps outer caps remain in place (including FEC), and
   the limiter/iperf3 topology simplification remains as implemented.
 
@@ -205,7 +205,7 @@ Add a **Benchmarks** tab between **Traffic** and **About**.
 - Otherwise show:
   - The VPS endpoint derived from the imported WireGuard config.
   - The active tier (`C0-S1`, etc.) that the Via LLG run will use.
-  - **Test duration** selector: 3 s / 5 s / 10 s (default 5 s).
+  - **Test duration** selector: 3 s / 5 s / 10 s / 30 s (default 5 s).
   - **UDP max rate** ceiling in Mbps for the loss/jitter tests: 1–100, default
     100. UDP tests automatically use **95% of the slowest measured TCP path for
     each direction**, bounded by this ceiling and the 100 Mbps/FEC tier cap.
@@ -496,9 +496,9 @@ as a network-namespace keeper:
 ## Builder calls settled in review
 
 - Fixed VPS benchmark port is `5201`; no user-entered host/port in this version.
-- Default duration 5 s (3/5/10 selectable); UDP max-rate ceiling default
-  100 Mbps (1–100 Mbps) with automatic UDP rate = 95% of the slowest measured
-  TCP path per direction; UDP payload 1200 bytes, one stream.
+- Default duration 5 s (3/5/10/30 selectable); UDP rate = 90% of measured TCP
+  throughput per direction, bounded by the tier/server cap (no separate UDP
+  max-rate field); UDP payload 1200 bytes, one stream.
 - Tunnel target is the derived server WireGuard address (`<first-three-octets
   of first IPv4 tunnel address>.1:5201`; deployed stack gives `10.6.0.1:5201`);
   direct target is the VPS endpoint from the imported WireGuard config.
