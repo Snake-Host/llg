@@ -3,7 +3,7 @@ use crate::settings::{AppMatch, RoutedApp};
 use crate::traffic::TrafficConfig;
 use crate::wgconfig::WgConfig;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutingPlatform {
@@ -16,6 +16,7 @@ pub fn generate_singbox_config(
     wg: &WgConfig,
     apps: &[RoutedApp],
     traffic: Option<&TrafficConfig>,
+    benchmark_tunnel_exe: Option<&Path>,
 ) -> Result<Value, String> {
     if wg.address.is_empty() || wg.address.iter().all(|addr| addr.trim().is_empty()) {
         return Err("WireGuard config has no Address entry".to_string());
@@ -33,6 +34,12 @@ pub fn generate_singbox_config(
         match app.match_kind {
             AppMatch::ProgramName => names.push(app.value.clone()),
             AppMatch::ExactPath => paths.push(app.value.clone()),
+        }
+    }
+    if let Some(path) = benchmark_tunnel_exe {
+        let path = path.to_string_lossy().to_string();
+        if !paths.iter().any(|existing| existing == &path) {
+            paths.push(path);
         }
     }
     let mut rules: Vec<Value> = Vec::new();
@@ -121,7 +128,13 @@ pub fn write_singbox_config(
     apps: &[RoutedApp],
     traffic: Option<&TrafficConfig>,
 ) -> Result<PathBuf, String> {
-    let config = generate_singbox_config(platform, wg, apps, traffic)?;
+    let config = generate_singbox_config(
+        platform,
+        wg,
+        apps,
+        traffic,
+        Some(&crate::benchmark::tunnel_exe_path(layout)),
+    )?;
     let mut text = serde_json::to_string_pretty(&config)
         .map_err(|err| format!("failed to serialize sing-box config: {err}"))?;
     text.push('\n');
@@ -175,7 +188,7 @@ mod tests {
 
     #[test]
     fn windows_config_uses_llg_wg_bind_and_process_rules() {
-        let config = generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &apps(), None)
+        let config = generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &apps(), None, None)
             .unwrap();
         assert_eq!(config["inbounds"][0]["type"], "tun");
         assert_eq!(config["inbounds"][0]["tag"], "tun-in");
@@ -211,7 +224,7 @@ mod tests {
 
     #[test]
     fn linux_config_uses_wireguard_endpoint_to_speederv2() {
-        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None)
+        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None, None)
             .unwrap();
         assert!(config["outbounds"]
             .as_array()
@@ -242,7 +255,7 @@ mod tests {
     #[test]
     fn empty_apps_has_no_process_rules() {
         let config =
-            generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &[], None).unwrap();
+            generate_singbox_config(RoutingPlatform::WindowsKernel, &fixture_wg(), &[], None, None).unwrap();
         assert_eq!(config["route"]["rules"], serde_json::json!([]));
         assert_eq!(config["route"]["final"], "direct");
         assert!(generate_singbox_config(
@@ -252,9 +265,29 @@ mod tests {
                 ..fixture_wg()
             },
             &[],
-            None
+            None,
+            None,
         )
         .is_err());
+    }
+
+    #[test]
+    fn benchmark_tunnel_path_is_hidden_routed_and_direct_path_is_not() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let tunnel = crate::benchmark::tunnel_exe_path(&layout);
+        let direct = crate::benchmark::direct_exe_path(&layout);
+        for platform in [RoutingPlatform::WindowsKernel, RoutingPlatform::LinuxEndpoint] {
+            let config =
+                generate_singbox_config(platform, &fixture_wg(), &apps(), None, Some(&tunnel))
+                    .unwrap();
+            let rules = config["route"]["rules"].as_array().unwrap();
+            let path_rule = rules.iter().find(|r| r.get("process_path").is_some()).unwrap();
+            let paths = path_rule["process_path"].as_array().unwrap();
+            assert!(paths.iter().any(|p| p.as_str() == Some(&tunnel.to_string_lossy())));
+            assert!(!paths.iter().any(|p| p.as_str() == Some(&direct.to_string_lossy())));
+            assert_eq!(path_rule["outbound"], "llg-wg");
+        }
     }
 
     #[test]
@@ -292,10 +325,10 @@ mod tests {
     #[test]
     fn config_enables_loopback_clash_api_and_omits_it_when_disabled() {
         let traffic = TrafficConfig { address: "127.0.0.1:19090".into(), secret: "test-secret".into() };
-        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), Some(&traffic)).unwrap();
+        let config = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), Some(&traffic), None).unwrap();
         assert_eq!(config["experimental"]["clash_api"]["external_controller"], "127.0.0.1:19090");
         assert_eq!(config["experimental"]["clash_api"]["secret"], "test-secret");
-        let disabled = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None).unwrap();
+        let disabled = generate_singbox_config(RoutingPlatform::LinuxEndpoint, &fixture_wg(), &apps(), None, None).unwrap();
         assert!(disabled.get("experimental").is_none());
     }
 }

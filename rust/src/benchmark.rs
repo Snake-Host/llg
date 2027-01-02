@@ -1,8 +1,13 @@
 //! VPS benchmark planning, target derivation, command construction, and
 //! `iperf3` JSON parsing. GUI/worker execution builds on these pure helpers.
 
+use crate::assets::{self, Layout};
+use crate::deps;
+use crate::manifest::Manifest;
 use crate::settings::Tier;
 use crate::wgconfig::WgConfig;
+use std::fs;
+use std::path::{Path as FsPath, PathBuf};
 
 pub(crate) const BENCHMARK_PORT: u16 = 5201;
 pub(crate) const CLIENT_CAP_MBPS: f64 = 100.0;
@@ -197,6 +202,75 @@ pub(crate) fn parse_udp_result(json: &str) -> Result<UdpResult, String> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StagedIperf3 {
+    pub direct: PathBuf,
+    pub tunnel: PathBuf,
+}
+
+fn benchmark_exe_name(tunnel: bool) -> &'static str {
+    match (tunnel, cfg!(windows)) {
+        (true, false) => "iperf3-tunnel",
+        (true, true) => "iperf3-tunnel.exe",
+        (false, false) => "iperf3-direct",
+        (false, true) => "iperf3-direct.exe",
+    }
+}
+
+pub(crate) fn tunnel_exe_path(layout: &Layout) -> PathBuf {
+    layout
+        .platform_dir
+        .join("benchmark")
+        .join(benchmark_exe_name(true))
+}
+
+pub(crate) fn direct_exe_path(layout: &Layout) -> PathBuf {
+    layout
+        .platform_dir
+        .join("benchmark")
+        .join(benchmark_exe_name(false))
+}
+
+fn copy_executable(source: &FsPath, dest: &FsPath) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
+    }
+    let file_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("iperf3");
+    let tmp = dest.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let result = (|| -> Result<(), String> {
+        fs::copy(source, &tmp)
+            .map_err(|err| format!("failed to copy iperf3 to {}: {err}", tmp.display()))?;
+        assets::set_file_mode(&tmp, true, false)
+            .map_err(|err| format!("failed to set executable mode on {}: {err}", tmp.display()))?;
+        if dest.exists() {
+            fs::remove_file(dest)
+                .map_err(|err| format!("failed to replace {}: {err}", dest.display()))?;
+        }
+        fs::rename(&tmp, dest)
+            .map_err(|err| format!("failed to install {}: {err}", dest.display()))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub(crate) fn stage_iperf3(layout: &Layout, manifest: &Manifest) -> Result<StagedIperf3, String> {
+    let source = deps::component_primary_exe(layout, manifest, "iperf3").ok_or_else(|| {
+        "iperf3 is not installed. Set up benchmark support before running a benchmark.".to_string()
+    })?;
+    let direct = direct_exe_path(layout);
+    let tunnel = tunnel_exe_path(layout);
+    copy_executable(&source, &direct)?;
+    copy_executable(&source, &tunnel)?;
+    Ok(StagedIperf3 { direct, tunnel })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +406,74 @@ mod tests {
             Direction::Upload
         )
         .is_err());
+    }
+
+    fn fake_iperf3_manifest(layout: &crate::assets::Layout, bytes: &[u8]) -> crate::manifest::Manifest {
+        use crate::manifest::{ArchiveKind, Component, Manifest};
+        use std::collections::BTreeMap;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let comp = Component {
+            version: "3.22.2".to_string(),
+            urls: vec![],
+            sha256: sha,
+            archive: ArchiveKind::Raw,
+            paths: vec!["iperf3".to_string()],
+            required: false,
+        };
+        let archive = layout.home.join("fake-iperf3-download");
+        std::fs::create_dir_all(&archive.parent().unwrap()).unwrap();
+        std::fs::write(&archive, bytes).unwrap();
+        crate::deps::install_from_archive(layout, "iperf3", &comp, &archive, &mut |_| {}).unwrap();
+        std::fs::remove_file(&archive).unwrap();
+        let mut components = BTreeMap::new();
+        components.insert("iperf3".to_string(), comp);
+        Manifest { schema: 1, components }
+    }
+
+    #[test]
+    fn stage_iperf3_creates_distinct_executable_paths() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let manifest = fake_iperf3_manifest(&layout, b"fake iperf binary");
+        let staged = stage_iperf3(&layout, &manifest).unwrap();
+        assert_ne!(staged.direct, staged.tunnel);
+        assert_eq!(staged.direct, direct_exe_path(&layout));
+        assert_eq!(staged.tunnel, tunnel_exe_path(&layout));
+        assert_eq!(std::fs::read(&staged.direct).unwrap(), b"fake iperf binary");
+        assert_eq!(std::fs::read(&staged.tunnel).unwrap(), b"fake iperf binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&staged.direct, &staged.tunnel] {
+                let mode = std::fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o755);
+            }
+        }
+    }
+
+    #[test]
+    fn stage_iperf3_reports_missing_dependency() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let manifest = crate::manifest::Manifest {
+            schema: 1,
+            components: std::collections::BTreeMap::from([(
+                "iperf3".to_string(),
+                crate::manifest::Component {
+                    version: "3.22.2".to_string(),
+                    urls: vec![],
+                    sha256: "a".repeat(64),
+                    archive: crate::manifest::ArchiveKind::Raw,
+                    paths: vec!["iperf3".to_string()],
+                    required: false,
+                },
+            )]),
+        };
+        let err = stage_iperf3(&layout, &manifest).err().unwrap();
+        assert!(err.to_lowercase().contains("iperf3"), "error was: {err}");
     }
 
     #[test]
