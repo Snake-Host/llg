@@ -100,7 +100,7 @@ overhead**. Results are local and never uploaded automatically.
   network address.
 - LLG FEC tiers multiply traffic: `1:N` sends `N` recovery packets per original
   packet, so outer traffic is `(N+1)×` payload traffic (`C1`/`S1` = 2×,
-  `C3`/`S3` = 11×, `C7`/`S7` = 201×). With the server cap including FEC, the
+  `C3`/`S3` = 10×, `C7`/`S7` = 200×). With the server cap including FEC, the
   usable payload through LLG at tier `Cx-Sy` is roughly `100 Mbps / multiplier`
   per direction, less any protocol/header overhead.
 - nftables supports per-key `meter` rules with `limit rate over ...` byte-rate
@@ -269,7 +269,7 @@ server policer.
   `C0-S1`, UDP upload uses `28.5 Mbps` and download uses
   `min(47.5, 0.95 * 50) = 47.5 Mbps` after the tier cap. `C3-S3`, ceiling
   100 Mbps with both TCP directions ≥ 100 Mbps: UDP/TCP payload cap
-  `95/11 ≈ 8.64 Mbps`; `C7-S7`: UDP/TCP payload cap ≈ 0.473 Mbps.
+  `95/10 = 9.50 Mbps`; `C7-S7`: UDP/TCP payload cap ≈ 0.475 Mbps.
 
 - Use the bundled `iperf3` binary through two distinct execution paths:
   - `platform_dir/benchmark/iperf3-tunnel[.exe]` — matched by a hidden

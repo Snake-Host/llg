@@ -73,7 +73,7 @@ The config must include `[Interface]` `PrivateKey`, `Address`, and `[Peer]` `Pub
 Click **Reset to defaults** in the LLG window (a timestamped `llg-settings.json.backup-<timestamp>` is created first; `wireguard.conf` is kept), or delete `client/config/llg-settings.json` to fall back to defaults.
 
 **Lag or latency got worse after raising the tier**
-Higher tiers send many more packets (for example `C3`/`S3` = 11× traffic) and can congest your connection. Go back one step at a time — start at `C0-S1` or `C0-S0`. See [FEC tiers](fec-tiers.md).
+Higher tiers send many more packets (for example `C3`/`S3` = 10× traffic) and can congest your connection. Go back one step at a time — start at `C0-S1` or `C0-S0`. See [FEC tiers](fec-tiers.md).
 
 ## Windows
 

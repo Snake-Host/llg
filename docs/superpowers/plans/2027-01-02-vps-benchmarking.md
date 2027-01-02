@@ -205,7 +205,7 @@ git -C /home/snake/Projects/llg commit -m "add bundled iperf3 benchmark dependen
 
 - [ ] **Step 1: Write failing tests**
 
-Add tests covering: caps for `C0-S1` (upload 95, download 47.5), `C3-S3` (~8.636), `C7-S7` (~0.4726) and Direct always 95; UDP clamp `selected=100, C3-S3` -> `95/11`; `server_wireguard_addr` for `10.6.0.2/32` -> `10.6.0.1`, `10.6.0.2/24` -> `10.6.0.1`, IPv6-only -> error; args include `-c <host> -p 5201 -t <dur> -P 1 -J`, `-b <cap>M`, `-u -l 1200` only for UDP, `-R` only for download; parse TCP fixtures for upload/download, UDP fixture with `end.sum.lost_percent`/`jitter_ms`, reject malformed JSON, missing fields, zero packets.
+Add tests covering: caps for `C0-S1` (upload 95, download 47.5), `C3-S3` (9.5), `C7-S7` (0.475) and Direct always 95; UDP clamp `selected=100, C3-S3` -> `95/10`; `server_wireguard_addr` for `10.6.0.2/32` -> `10.6.0.1`, `10.6.0.2/24` -> `10.6.0.1`, IPv6-only -> error; args include `-c <host> -p 5201 -t <dur> -P 1 -J`, `-b <cap>M`, `-u -l 1200` only for UDP, `-R` only for download; parse TCP fixtures for upload/download, UDP fixture with `end.sum.lost_percent`/`jitter_ms`, reject malformed JSON, missing fields, zero packets.
 
 - [ ] **Step 2: Run tests to verify failure**
 

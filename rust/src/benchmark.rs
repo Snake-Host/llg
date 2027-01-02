@@ -78,7 +78,7 @@ pub(crate) struct Target {
 }
 
 pub(crate) fn fec_multiplier(tier_index: u8) -> u32 {
-    const RECOVERY: [u32; 8] = [0, 1, 5, 10, 20, 50, 100, 200];
+    const RECOVERY: [u32; 8] = [0, 1, 4, 9, 19, 49, 99, 199];
     RECOVERY.get(tier_index as usize).copied().unwrap_or(0) + 1
 }
 
@@ -668,12 +668,12 @@ mod tests {
         assert_eq!(payload_cap_mbps(&default, Path::Llg, Direction::Download), 47.5);
 
         let heavy = Tier { client: 3, server: 3 };
-        let expected = 95.0 / 11.0;
+        let expected = 95.0 / 10.0;
         assert!((payload_cap_mbps(&heavy, Path::Llg, Direction::Upload) - expected).abs() < 1e-9);
         assert!((payload_cap_mbps(&heavy, Path::Llg, Direction::Download) - expected).abs() < 1e-9);
 
         let max = Tier { client: 7, server: 7 };
-        let expected_max = 95.0 / 201.0;
+        let expected_max = 95.0 / 200.0;
         assert!((payload_cap_mbps(&max, Path::Llg, Direction::Upload) - expected_max).abs() < 1e-9);
         assert!((payload_cap_mbps(&max, Path::Llg, Direction::Download) - expected_max).abs() < 1e-9);
         assert_eq!(payload_cap_mbps(&max, Path::Direct, Direction::Upload), 95.0);
@@ -704,7 +704,7 @@ mod tests {
         );
         let heavy = Tier { client: 3, server: 3 };
         assert!(
-            (udp_rate_mbps(Some(100.0), 100.0, &heavy, Direction::Upload) - 95.0 / 11.0).abs()
+            (udp_rate_mbps(Some(100.0), 100.0, &heavy, Direction::Upload) - 95.0 / 10.0).abs()
                 < 1e-9
         );
         assert_eq!(

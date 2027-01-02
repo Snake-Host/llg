@@ -4,12 +4,12 @@ pub fn client_fec(client: u8) -> Option<&'static str> {
     match client {
         0 => Some("1:0"),
         1 => Some("1:1"),
-        2 => Some("1:5"),
-        3 => Some("1:10"),
-        4 => Some("1:20"),
-        5 => Some("1:50"),
-        6 => Some("1:100"),
-        7 => Some("1:200"),
+        2 => Some("1:4"),
+        3 => Some("1:9"),
+        4 => Some("1:19"),
+        5 => Some("1:49"),
+        6 => Some("1:99"),
+        7 => Some("1:199"),
         _ => None,
     }
 }
@@ -43,7 +43,7 @@ mod tests {
 
     #[test]
     fn tiers_map_exact_fec_and_ports() {
-        let expected = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
+        let expected = ["1:0", "1:1", "1:4", "1:9", "1:19", "1:49", "1:99", "1:199"];
         for (tier, fec) in expected.iter().enumerate() {
             assert_eq!(client_fec(tier as u8), Some(*fec));
             assert_eq!(server_port(tier as u8), Some(33820 + tier as u16));

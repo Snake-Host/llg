@@ -984,7 +984,7 @@ fn describe_install_event(event: &deps::InstallEvent) -> String {
 }
 
 fn tier_fec_label(index: u8) -> &'static str {
-    const LABELS: [&str; 8] = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
+    const LABELS: [&str; 8] = ["1:0", "1:1", "1:4", "1:9", "1:19", "1:49", "1:99", "1:199"];
     LABELS.get(index as usize).copied().unwrap_or("1:0")
 }
 
@@ -2171,7 +2171,7 @@ mod tests {
 
     #[test]
     fn tier_fec_label_and_process_filter() {
-        let expected = ["1:0", "1:1", "1:5", "1:10", "1:20", "1:50", "1:100", "1:200"];
+        let expected = ["1:0", "1:1", "1:4", "1:9", "1:19", "1:49", "1:99", "1:199"];
         for (index, label) in expected.iter().enumerate() {
             assert_eq!(tier_fec_label(index as u8), *label);
         }
@@ -2499,7 +2499,7 @@ mod tests {
         let heavy = Tier { client: 3, server: 3 };
         assert_eq!(
             benchmark_cap_summary(&heavy, 100.0),
-            "TCP caps: 8.64 Mbps upload / 8.64 Mbps download; UDP max: 8.64 Mbps upload / 8.64 Mbps download."
+            "TCP caps: 9.50 Mbps upload / 9.50 Mbps download; UDP max: 9.50 Mbps upload / 9.50 Mbps download."
         );
         assert_eq!(
             benchmark_cap_summary(&default, 10.0),

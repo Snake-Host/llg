@@ -1098,7 +1098,7 @@ mod tests {
         assert!(pos("spawn_speederv2") < pos("prepare_tunnel"));
         assert!(pos("prepare_tunnel") < pos("spawn_singbox"));
         let speed_call = recorded.iter().find(|c| c.starts_with("spawn_speederv2")).unwrap();
-        assert!(speed_call.contains("-f 1:10"), "{speed_call}");
+        assert!(speed_call.contains("-f 1:9"), "{speed_call}");
         assert!(speed_call.contains("203.0.113.10:33825"), "{speed_call}");
         assert!(speed_call.contains("--report 1"), "{speed_call}");
         assert!(speed_call.contains("--disable-color"), "{speed_call}");

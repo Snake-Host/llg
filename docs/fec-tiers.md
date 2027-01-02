@@ -17,12 +17,12 @@ On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download
 |---|---|---:|---:|---|
 | **C0** | `1:0` | 0 | 1× | Off — stable connection, lowest latency/bandwidth |
 | **C1** | `1:1` | 1 | 2× | Light protection — mild upload loss |
-| **C2** | `1:5` | 5 | 6× | Strong protection — noticeable upload loss |
-| **C3** | `1:10` | 10 | 11× | Very strong — heavy loss, high bandwidth |
-| **C4** | `1:20` | 20 | 21× | Extreme — severe loss only |
-| **C5** | `1:50` | 50 | 51× | Extreme — severe loss only |
-| **C6** | `1:100` | 100 | 101× | Maximum — extreme loss only |
-| **C7** | `1:200` | 200 | 201× | Maximum — extreme loss only |
+| **C2** | `1:4` | 4 | 5× | Strong protection — noticeable upload loss |
+| **C3** | `1:9` | 9 | 10× | Very strong — heavy loss, high bandwidth |
+| **C4** | `1:19` | 19 | 20× | Extreme — severe loss only |
+| **C5** | `1:49` | 49 | 50× | Extreme — severe loss only |
+| **C6** | `1:99` | 99 | 100× | Maximum — extreme loss only |
+| **C7** | `1:199` | 199 | 200× | Maximum — extreme loss only |
 
 ## Download tiers — `S0..S7` / Server `S0..S7` (LLG VPS → your PC)
 
@@ -30,12 +30,12 @@ On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download
 |---|---|---:|---:|---:|---|
 | **S0** | 33820 | `1:0` | 0 | 1× | Off — stable connection, lowest latency/bandwidth |
 | **S1** | 33821 | `1:1` | 1 | 2× | Light protection — mild download loss |
-| **S2** | 33822 | `1:5` | 5 | 6× | Strong protection — noticeable download loss |
-| **S3** | 33823 | `1:10` | 10 | 11× | Very strong — heavy loss, high bandwidth |
-| **S4** | 33824 | `1:20` | 20 | 21× | Extreme — severe loss only |
-| **S5** | 33825 | `1:50` | 50 | 51× | Extreme — severe loss only |
-| **S6** | 33826 | `1:100` | 100 | 101× | Maximum — extreme loss only |
-| **S7** | 33827 | `1:200` | 200 | 201× | Maximum — extreme loss only |
+| **S2** | 33822 | `1:4` | 4 | 5× | Strong protection — noticeable download loss |
+| **S3** | 33823 | `1:9` | 9 | 10× | Very strong — heavy loss, high bandwidth |
+| **S4** | 33824 | `1:19` | 19 | 20× | Extreme — severe loss only |
+| **S5** | 33825 | `1:49` | 49 | 50× | Extreme — severe loss only |
+| **S6** | 33826 | `1:99` | 99 | 100× | Maximum — extreme loss only |
+| **S7** | 33827 | `1:199` | 199 | 200× | Maximum — extreme loss only |
 
 ## Simple rule of thumb
 
@@ -44,7 +44,7 @@ On **Linux and Windows**, pick **Client (upload)** = `Cx` and **Server (download
 - **Actions not registering / upload feels delayed:** increase **Upload `C`** one step at a time.
 - **Rubber-banding / lag spikes on download:** increase **Download `S`** one step at a time.
 - **If both directions are bad:** try matching tiers, e.g. `C1-S1`, then `C2-S2`, then `C3-S3`.
-- **Do not jump to high tiers unnecessarily:** FEC multiplies traffic (for example `C3`/`S3` = 11× traffic) and can congest your connection and make latency worse.
+- **Do not jump to high tiers unnecessarily:** FEC multiplies traffic (for example `C3`/`S3` = 10× traffic) and can congest your connection and make latency worse.
 
 ## Examples
 
