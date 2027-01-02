@@ -336,6 +336,7 @@ struct LlgApp {
     prereq_notes: Vec<String>,
     suggested_config: Option<PathBuf>,
     add_dialog_open: bool,
+    preset_dialog_open: bool,
     process_list: Vec<platform::RunningProcess>,
     process_search: String,
     selected_process: Option<usize>,
@@ -390,6 +391,7 @@ impl LlgApp {
             prereq_notes: Vec::new(),
             suggested_config,
             add_dialog_open: false,
+            preset_dialog_open: false,
             process_list: Vec::new(),
             process_search: String::new(),
             selected_process: None,
@@ -899,6 +901,18 @@ fn preset_added_message(name: &str, added: usize, skipped: usize) -> String {
     format!("Added {added} {noun} for {name} ({skipped} already routed).")
 }
 
+fn preset_status_text(merge: presets::PresetMerge) -> String {
+    if merge.added == 0 {
+        "All components already routed.".to_string()
+    } else {
+        format!("{} new, {} already routed", merge.added, merge.skipped)
+    }
+}
+
+fn preset_add_enabled(can_edit: bool, busy: bool, merge: presets::PresetMerge) -> bool {
+    can_edit && !busy && merge.added > 0
+}
+
 fn config_hint(has_config: bool) -> Option<&'static str> {
     if has_config {
         None
@@ -963,6 +977,9 @@ impl eframe::App for LlgApp {
         });
         if self.add_dialog_open {
             self.show_add_dialog(&ctx);
+        }
+        if self.preset_dialog_open {
+            self.show_preset_dialog(&ctx);
         }
         if self.pending_reset_confirmation {
             let mut open = true;
@@ -1356,20 +1373,37 @@ impl LlgApp {
                     }
                 });
             }
-            if ui
-                .add_enabled(
-                    !self.busy && can_edit && !self.add_dialog_open,
-                    egui::Button::new("Add application..."),
-                )
-                .clicked()
-            {
-                self.add_dialog_open = true;
-                self.process_search.clear();
-                self.selected_process = None;
-                self.browsed_path = None;
-                self.match_kind = AppMatch::ProgramName;
-                self.refresh_process_list();
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.busy
+                            && can_edit
+                            && !self.add_dialog_open
+                            && !self.preset_dialog_open,
+                        egui::Button::new("Add application..."),
+                    )
+                    .clicked()
+                {
+                    self.add_dialog_open = true;
+                    self.process_search.clear();
+                    self.selected_process = None;
+                    self.browsed_path = None;
+                    self.match_kind = AppMatch::ProgramName;
+                    self.refresh_process_list();
+                }
+                if ui
+                    .add_enabled(
+                        !self.busy
+                            && can_edit
+                            && !self.add_dialog_open
+                            && !self.preset_dialog_open,
+                        egui::Button::new("Add preset..."),
+                    )
+                    .clicked()
+                {
+                    self.preset_dialog_open = true;
+                }
+            });
             if let Some(hint) = config_hint(self.config.is_some()) {
                 ui.label(hint);
             } else if self.engine_status.running {
@@ -1469,6 +1503,57 @@ impl LlgApp {
         }
         if check_updates {
             self.start_update_check(ctx, true);
+        }
+    }
+
+    fn show_preset_dialog(&mut self, ctx: &egui::Context) {
+        let can_edit = self.can_edit_routing();
+        let available = presets::builtin_catalog().available_for(env::consts::OS);
+        let current_apps = self.settings.apps.clone();
+        let mut open = true;
+        let mut add_id: Option<String> = None;
+        let mut close_clicked = false;
+        egui::Window::new("Add preset")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if available.is_empty() {
+                    ui.label("No built-in presets are available for this platform.");
+                }
+                for preset in &available {
+                    ui.group(|ui| {
+                        ui.heading(&preset.name);
+                        for app in &preset.apps {
+                            let kind_label = match app.match_kind {
+                                AppMatch::ProgramName => "program name",
+                                AppMatch::ExactPath => "path",
+                            };
+                            ui.label(format!("{} — {}: {}", app.name, kind_label, app.value));
+                        }
+                        let merge = presets::preview_preset(preset, &current_apps);
+                        ui.label(preset_status_text(merge));
+                        if ui
+                            .add_enabled(
+                                preset_add_enabled(can_edit, self.busy, merge),
+                                egui::Button::new("Add"),
+                            )
+                            .clicked()
+                        {
+                            add_id = Some(preset.id.clone());
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        if let Some(id) = add_id {
+            self.start_worker(Action::AddPreset { id }, ctx);
+            self.preset_dialog_open = false;
+        } else if close_clicked || !open {
+            self.preset_dialog_open = false;
         }
     }
 
@@ -1919,6 +2004,56 @@ mod tests {
             preset_added_message("Escape from Tarkov", 0, 6),
             "Added 0 components for Escape from Tarkov (6 already routed)."
         );
+    }
+
+    #[test]
+    fn preset_dialog_helpers_report_status_and_gate_add() {
+        assert_eq!(
+            preset_status_text(presets::PresetMerge {
+                added: 0,
+                skipped: 6
+            }),
+            "All components already routed."
+        );
+        assert_eq!(
+            preset_status_text(presets::PresetMerge {
+                added: 4,
+                skipped: 2
+            }),
+            "4 new, 2 already routed"
+        );
+        assert!(!preset_add_enabled(
+            true,
+            false,
+            presets::PresetMerge {
+                added: 0,
+                skipped: 6
+            }
+        ));
+        assert!(preset_add_enabled(
+            true,
+            false,
+            presets::PresetMerge {
+                added: 1,
+                skipped: 5
+            }
+        ));
+        assert!(!preset_add_enabled(
+            false,
+            false,
+            presets::PresetMerge {
+                added: 1,
+                skipped: 5
+            }
+        ));
+        assert!(!preset_add_enabled(
+            true,
+            true,
+            presets::PresetMerge {
+                added: 1,
+                skipped: 5
+            }
+        ));
     }
 
     #[test]
