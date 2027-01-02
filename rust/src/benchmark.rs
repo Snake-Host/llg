@@ -249,7 +249,7 @@ pub(crate) fn direct_exe_path(layout: &Layout) -> PathBuf {
         .join(benchmark_exe_name(false))
 }
 
-fn copy_executable(source: &FsPath, dest: &FsPath) -> Result<(), String> {
+fn copy_file(source: &FsPath, dest: &FsPath, executable: bool) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
@@ -262,9 +262,10 @@ fn copy_executable(source: &FsPath, dest: &FsPath) -> Result<(), String> {
     let _ = fs::remove_file(&tmp);
     let result = (|| -> Result<(), String> {
         fs::copy(source, &tmp)
-            .map_err(|err| format!("failed to copy iperf3 to {}: {err}", tmp.display()))?;
-        assets::set_file_mode(&tmp, true, false)
-            .map_err(|err| format!("failed to set executable mode on {}: {err}", tmp.display()))?;
+            .map_err(|err| format!("failed to copy {} to {}: {err}", source.display(), tmp.display()))?;
+        assets::set_file_mode(&tmp, executable, false).map_err(|err| {
+            format!("failed to set mode on {}: {err}", tmp.display())
+        })?;
         if dest.exists() {
             fs::remove_file(dest)
                 .map_err(|err| format!("failed to replace {}: {err}", dest.display()))?;
@@ -284,8 +285,23 @@ pub(crate) fn stage_iperf3(layout: &Layout, manifest: &Manifest) -> Result<Stage
     })?;
     let direct = direct_exe_path(layout);
     let tunnel = tunnel_exe_path(layout);
-    copy_executable(&source, &direct)?;
-    copy_executable(&source, &tunnel)?;
+    copy_file(&source, &direct, true)?;
+    copy_file(&source, &tunnel, true)?;
+    let benchmark_dir = tunnel
+        .parent()
+        .ok_or_else(|| "benchmark directory has no parent".to_string())?;
+    if let Some(source_dir) = source.parent() {
+        let entries = fs::read_dir(source_dir)
+            .map_err(|err| format!("failed to read {}: {err}", source_dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path == source {
+                continue;
+            }
+            let file_name = entry.file_name();
+            copy_file(&path, &benchmark_dir.join(file_name), false)?;
+        }
+    }
     Ok(StagedIperf3 { direct, tunnel })
 }
 
@@ -828,12 +844,19 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let layout = crate::assets::Layout::new(tmp.path().join("home"));
         let manifest = fake_iperf3_manifest(&layout, b"fake iperf binary");
+        let source_dir = crate::deps::component_dir(&layout, "iperf3", "3.22.2");
+        std::fs::write(source_dir.join("cygwin1.dll"), b"fake dll").unwrap();
         let staged = stage_iperf3(&layout, &manifest).unwrap();
         assert_ne!(staged.direct, staged.tunnel);
         assert_eq!(staged.direct, direct_exe_path(&layout));
         assert_eq!(staged.tunnel, tunnel_exe_path(&layout));
         assert_eq!(std::fs::read(&staged.direct).unwrap(), b"fake iperf binary");
         assert_eq!(std::fs::read(&staged.tunnel).unwrap(), b"fake iperf binary");
+        let staged_dir = staged.direct.parent().unwrap();
+        assert_eq!(
+            std::fs::read(staged_dir.join("cygwin1.dll")).unwrap(),
+            b"fake dll"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
