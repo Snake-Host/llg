@@ -1,4 +1,4 @@
-use crate::settings::{AppMatch, RoutedApp};
+use crate::settings::{AppMatch, RoutedApp, Settings};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -116,6 +116,45 @@ pub fn builtin_catalog() -> &'static PresetCatalog {
     CATALOG.get_or_init(|| PresetCatalog::parse(BUILTIN_PRESETS).expect("invalid embedded app presets"))
 }
 
+fn existing_app_keys(apps: &[RoutedApp]) -> HashSet<(AppMatch, String)> {
+    apps.iter()
+        .map(|app| (app.match_kind, app.value.trim().to_string()))
+        .collect()
+}
+
+pub fn preview_preset(preset: &AppPreset, apps: &[RoutedApp]) -> PresetMerge {
+    let mut existing = existing_app_keys(apps);
+    let mut added = 0;
+    let mut skipped = 0;
+    for app in &preset.apps {
+        let key = (app.match_kind, app.value.trim().to_string());
+        if existing.contains(&key) {
+            skipped += 1;
+        } else {
+            existing.insert(key);
+            added += 1;
+        }
+    }
+    PresetMerge { added, skipped }
+}
+
+pub fn merge_preset(settings: &mut Settings, preset: &AppPreset) -> PresetMerge {
+    let mut existing = existing_app_keys(&settings.apps);
+    let mut added = 0;
+    let mut skipped = 0;
+    for app in &preset.apps {
+        let key = (app.match_kind, app.value.trim().to_string());
+        if existing.contains(&key) {
+            skipped += 1;
+        } else {
+            existing.insert(key);
+            settings.apps.push(app.clone());
+            added += 1;
+        }
+    }
+    PresetMerge { added, skipped }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +230,43 @@ mod tests {
                 "expected invalid catalog: {json}"
             );
         }
+    }
+
+    #[test]
+    fn merge_preset_skips_existing_preserves_order_and_is_idempotent() {
+        let preset = builtin_catalog().find("escape-from-tarkov").unwrap();
+        let mut settings = Settings {
+            schema: 1,
+            tier: crate::settings::Tier::DEFAULT,
+            apps: vec![
+                RoutedApp {
+                    name: "Custom".into(),
+                    match_kind: AppMatch::ProgramName,
+                    value: "custom.exe".into(),
+                },
+                RoutedApp {
+                    name: "EscapeFromTarkov.exe".into(),
+                    match_kind: AppMatch::ProgramName,
+                    value: "EscapeFromTarkov.exe".into(),
+                },
+            ],
+        };
+        let first = merge_preset(&mut settings, preset);
+        assert_eq!(first, PresetMerge { added: 5, skipped: 1 });
+        assert_eq!(settings.apps[0].value, "custom.exe");
+        assert_eq!(settings.apps[1].value, "EscapeFromTarkov.exe");
+        assert_eq!(
+            settings
+                .apps
+                .iter()
+                .filter(|a| a.value == "EscapeFromTarkov.exe")
+                .count(),
+            1
+        );
+        let before = settings.apps.clone();
+        let second = merge_preset(&mut settings, preset);
+        assert_eq!(second, PresetMerge { added: 0, skipped: 6 });
+        assert_eq!(settings.apps, before);
+        assert_eq!(preview_preset(preset, &settings.apps), second);
     }
 }

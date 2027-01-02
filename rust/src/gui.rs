@@ -8,6 +8,7 @@ use crate::logging;
 use crate::manifest::{self, Manifest};
 use crate::ops;
 use crate::platform;
+use crate::presets;
 use crate::settings::{self, AppliedConfig, AppMatch, RoutedApp, Settings, Tier};
 use crate::traffic::{TrafficSnapshot, TrafficStatus};
 use crate::update;
@@ -88,6 +89,9 @@ pub enum Action {
         kind: AppMatch,
         value: String,
     },
+    AddPreset {
+        id: String,
+    },
     RemoveApp {
         index: usize,
     },
@@ -117,6 +121,11 @@ pub enum ActionOutcome {
     ConfigImported,
     ResetDone,
     AppAdded,
+    PresetAdded {
+        name: String,
+        added: usize,
+        skipped: usize,
+    },
     AppRemoved,
     TierSet(Tier),
     DiagnosticsExported(PathBuf),
@@ -259,6 +268,21 @@ pub(crate) fn run_action_inner(
             });
             settings::save_settings(layout, &current)?;
             Ok(ActionOutcome::AppAdded)
+        }
+        Action::AddPreset { id } => {
+            let preset = presets::builtin_catalog()
+                .find(&id)
+                .ok_or_else(|| format!("unknown preset '{id}'"))?;
+            let mut current = settings::load_settings(layout)?;
+            let result = presets::merge_preset(&mut current, preset);
+            if result.added > 0 {
+                settings::save_settings(layout, &current)?;
+            }
+            Ok(ActionOutcome::PresetAdded {
+                name: preset.name.clone(),
+                added: result.added,
+                skipped: result.skipped,
+            })
         }
         Action::RemoveApp { index } => {
             let mut current = settings::load_settings(layout)?;
@@ -704,6 +728,9 @@ impl LlgApp {
                 "Defaults restored. Your WireGuard config was kept.".to_string()
             }
             ActionOutcome::AppAdded => "Application added.".to_string(),
+            ActionOutcome::PresetAdded { name, added, skipped } => {
+                preset_added_message(&name, added, skipped)
+            }
             ActionOutcome::AppRemoved => "Application removed.".to_string(),
             ActionOutcome::TierSet(tier) => format!(
                 "Tier set to C{}-S{}. Start LLG will use it.",
@@ -865,6 +892,11 @@ fn remap_process_selection(
     previous: Option<&platform::RunningProcess>,
 ) -> Option<usize> {
     previous.and_then(|target| processes.iter().position(|process| process == target))
+}
+
+fn preset_added_message(name: &str, added: usize, skipped: usize) -> String {
+    let noun = if added == 1 { "component" } else { "components" };
+    format!("Added {added} {noun} for {name} ({skipped} already routed).")
 }
 
 fn config_hint(has_config: bool) -> Option<&'static str> {
@@ -1806,6 +1838,87 @@ mod tests {
         .unwrap();
         assert_eq!(load_settings(&layout).unwrap(), settings::default_settings());
         assert!(layout.wireguard_conf().is_file());
+    }
+
+    #[test]
+    fn add_preset_action_merges_components_and_is_idempotent() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = layout(&tmp);
+        let engine = Arc::new(Engine::new(layout.clone()).unwrap());
+        let manifest = Manifest::embedded().unwrap();
+        let first = run_action_inner(
+            Action::AddPreset {
+                id: "escape-from-tarkov".to_string(),
+            },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            first,
+            ActionOutcome::PresetAdded {
+                name: "Escape from Tarkov".to_string(),
+                added: 6,
+                skipped: 0,
+            }
+        );
+        let saved = load_settings(&layout).unwrap();
+        let default_apps = settings::default_settings().apps;
+        assert_eq!(&saved.apps[..default_apps.len()], &default_apps[..]);
+        assert_eq!(saved.apps.len(), default_apps.len() + 6);
+        assert_eq!(saved.apps[default_apps.len()].value, "BEService.exe");
+        assert_eq!(saved.apps.last().unwrap().value, "powershell.exe");
+
+        let second = run_action_inner(
+            Action::AddPreset {
+                id: "escape-from-tarkov".to_string(),
+            },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            second,
+            ActionOutcome::PresetAdded {
+                name: "Escape from Tarkov".to_string(),
+                added: 0,
+                skipped: 6,
+            }
+        );
+        assert_eq!(load_settings(&layout).unwrap().apps, saved.apps);
+
+        let err = run_action_inner(
+            Action::AddPreset {
+                id: "missing".to_string(),
+            },
+            &layout,
+            &manifest,
+            &engine,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("unknown preset"), "error was: {err}");
+        assert_eq!(load_settings(&layout).unwrap().apps, saved.apps);
+    }
+
+    #[test]
+    fn preset_added_message_reports_counts_and_pluralizes() {
+        assert_eq!(
+            preset_added_message("Escape from Tarkov", 1, 5),
+            "Added 1 component for Escape from Tarkov (5 already routed)."
+        );
+        assert_eq!(
+            preset_added_message("Escape from Tarkov", 4, 2),
+            "Added 4 components for Escape from Tarkov (2 already routed)."
+        );
+        assert_eq!(
+            preset_added_message("Escape from Tarkov", 0, 6),
+            "Added 0 components for Escape from Tarkov (6 already routed)."
+        );
     }
 
     #[test]
