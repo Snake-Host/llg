@@ -22,6 +22,11 @@ pub enum ArchiveKind {
     Zip,
     TarGz,
     Msi,
+    Raw,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,6 +36,8 @@ pub struct Component {
     pub sha256: String,
     pub archive: ArchiveKind,
     pub paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub required: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -85,21 +92,38 @@ fn validate(raw: Manifest) -> Result<Manifest, String> {
                 component.version
             ));
         }
-        if component.archive == ArchiveKind::Msi {
-            if !component.paths.is_empty() {
-                return Err(format!(
-                    "component {name} is an installer and must have empty paths"
-                ));
+        match component.archive {
+            ArchiveKind::Msi => {
+                if !component.paths.is_empty() {
+                    return Err(format!(
+                        "component {name} is an installer and must have empty paths"
+                    ));
+                }
             }
-        } else if component.paths.is_empty()
-            || component
-                .paths
-                .iter()
-                .any(|path| !is_safe_relative_path(path))
-        {
-            return Err(format!(
-                "component {name} has empty or unsafe paths"
-            ));
+            ArchiveKind::Raw => {
+                if component.paths.len() != 1
+                    || component
+                        .paths
+                        .iter()
+                        .any(|path| !is_safe_relative_path(path))
+                {
+                    return Err(format!(
+                        "component {name} raw component must have exactly one safe path"
+                    ));
+                }
+            }
+            ArchiveKind::Zip | ArchiveKind::TarGz => {
+                if component.paths.is_empty()
+                    || component
+                        .paths
+                        .iter()
+                        .any(|path| !is_safe_relative_path(path))
+                {
+                    return Err(format!(
+                        "component {name} has empty or unsafe paths"
+                    ));
+                }
+            }
         }
         if !is_sha256(&component.sha256) {
             return Err(format!(
@@ -196,14 +220,28 @@ impl Manifest {
         validate(raw)
     }
 
+    fn merge_benchmark(mut runtime: Manifest, benchmark_text: &str) -> Result<Manifest, String> {
+        let benchmark = Manifest::parse(benchmark_text)?;
+        for (name, component) in benchmark.components {
+            runtime.components.insert(name, component);
+        }
+        Ok(runtime)
+    }
+
     pub fn embedded() -> Result<Manifest, String> {
         #[cfg(target_os = "linux")]
         {
-            Manifest::parse(include_str!("../manifests/runtime-manifest.json"))
+            let runtime = Manifest::parse(include_str!("../manifests/runtime-manifest.json"))?;
+            Manifest::merge_benchmark(runtime, include_str!("../manifests/benchmark-manifest.json"))
         }
         #[cfg(target_os = "windows")]
         {
-            Manifest::parse(include_str!("../manifests/runtime-manifest-windows.json"))
+            let runtime =
+                Manifest::parse(include_str!("../manifests/runtime-manifest-windows.json"))?;
+            Manifest::merge_benchmark(
+                runtime,
+                include_str!("../manifests/benchmark-manifest-windows.json"),
+            )
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
@@ -336,7 +374,7 @@ mod tests {
     #[test]
     fn embedded_manifest_parses() {
         let manifest = Manifest::embedded().unwrap();
-        for name in ["speederv2", "sing-box"] {
+        for name in ["speederv2", "sing-box", "iperf3"] {
             let component = manifest.components.get(name).unwrap_or_else(|| panic!("missing {name}"));
             assert!(!component.paths.is_empty(), "{name} has no paths");
             assert_eq!(component.sha256.len(), 64, "{name} sha256 length");
@@ -345,6 +383,58 @@ mod tests {
                 "{name} sha256 not hex"
             );
         }
+    }
+
+    #[test]
+    fn parse_accepts_raw_single_file_component_and_rejects_bad_paths() {
+        let raw = r#"{
+            "schema": 1,
+            "components": {
+                "iperf3": {
+                    "version": "3.22.2",
+                    "urls": ["https://example.invalid/iperf3-amd64"],
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "archive": "raw",
+                    "paths": ["iperf3"],
+                    "required": false
+                }
+            }
+        }"#;
+        let manifest = Manifest::parse(raw).unwrap();
+        let component = &manifest.components["iperf3"];
+        assert_eq!(component.archive, ArchiveKind::Raw);
+        assert!(!component.required);
+        assert_eq!(component.paths, vec!["iperf3"]);
+
+        let empty = raw.replace("\"paths\": [\"iperf3\"]", "\"paths\": []");
+        assert!(Manifest::parse(&empty).is_err(), "raw component accepted empty paths");
+        let multiple = raw.replace(
+            "\"paths\": [\"iperf3\"]",
+            "\"paths\": [\"iperf3\", \"extra\"]",
+        );
+        assert!(Manifest::parse(&multiple).is_err(), "raw component accepted multiple paths");
+    }
+
+    #[test]
+    fn embedded_manifest_includes_optional_iperf3_but_shared_runtime_manifests_stay_legacy() {
+        let manifest = Manifest::embedded().unwrap();
+        let iperf3 = manifest.components.get("iperf3").unwrap();
+        assert_eq!(iperf3.version, "3.22.2");
+        assert!(!iperf3.required);
+        assert_eq!(iperf3.sha256.len(), 64);
+        assert_eq!(manifest.components["speederv2"].required, true);
+
+        let linux_shared = include_str!("../manifests/runtime-manifest.json");
+        assert!(!linux_shared.contains("\"raw\""), "shared Linux manifest must stay legacy-parseable");
+        let linux = Manifest::parse(linux_shared).unwrap();
+        assert!(!linux.components.contains_key("iperf3"));
+        assert!(linux.components["speederv2"].required);
+
+        let windows_shared = include_str!("../manifests/runtime-manifest-windows.json");
+        assert!(!windows_shared.contains("\"raw\""), "shared Windows manifest must stay legacy-parseable");
+        let windows = Manifest::parse(windows_shared).unwrap();
+        assert!(!windows.components.contains_key("iperf3"));
+        assert!(windows.components["wireguard"].required);
     }
 
     #[test]

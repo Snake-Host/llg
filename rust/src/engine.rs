@@ -89,7 +89,7 @@ fn configure_command(cmd: &mut Command) {
 impl EngineBackend for SystemBackend {
     fn components(&self, layout: &Layout, manifest: &Manifest) -> Result<EngineComponents, String> {
         for (name, component) in &manifest.components {
-            if !deps::is_ready(layout, name, component) {
+            if component.required && !deps::is_ready(layout, name, component) {
                 return Err("Dependencies are not installed. Run `llg setup` or use the LLG app's setup/update button first.".to_string());
             }
         }
@@ -1366,6 +1366,51 @@ mod tests {
         assert!(recorded.iter().any(|c| c == "stop_tunnel"));
         assert!(!runtime_path(&layout).exists());
         assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn missing_optional_iperf3_does_not_block_engine_components() {
+        use crate::manifest::{ArchiveKind, Component};
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = test_layout(&tmp);
+        let sha_hex = |bytes: &[u8]| -> String {
+            let mut hasher = Sha256::new();
+            hasher.update(bytes);
+            hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let mut manifest = Manifest {
+            schema: 1,
+            components: BTreeMap::new(),
+        };
+        for (name, file, required) in [
+            ("sing-box", "sing-box", true),
+            ("speederv2", "speederv2", true),
+            ("iperf3", "iperf3", false),
+        ] {
+            let bytes = format!("fake-{file}").into_bytes();
+            let comp = Component {
+                version: "1.0".to_string(),
+                urls: vec![],
+                sha256: sha_hex(&bytes),
+                archive: ArchiveKind::Raw,
+                paths: vec![file.to_string()],
+                required,
+            };
+            if name != "iperf3" {
+                let archive = tmp.path().join(format!("{name}.bin"));
+                fs::write(&archive, &bytes).unwrap();
+                deps::install_from_archive(&layout, name, &comp, &archive, &mut |_| {}).unwrap();
+            }
+            manifest.components.insert(name.to_string(), comp);
+        }
+        assert!(SystemBackend.components(&layout, &manifest).is_ok());
+
+        manifest.components.get_mut("iperf3").unwrap().required = true;
+        let err = SystemBackend.components(&layout, &manifest).err().unwrap();
+        assert!(err.contains("Dependencies are not installed"), "{err}");
     }
 
     #[test]

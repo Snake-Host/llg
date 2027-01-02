@@ -326,6 +326,9 @@ pub fn extract_archive(archive_path: &Path, kind: ArchiveKind, dest: &Path) -> R
         ArchiveKind::Msi => {
             return Err("MSI components can only be installed on Windows".to_string());
         }
+        ArchiveKind::Raw => {
+            return Err("raw components must be installed directly".to_string());
+        }
     }
     flatten_single_top_dir(dest)
 }
@@ -490,8 +493,27 @@ pub fn install_from_archive(
         component: name.to_string(),
     });
     let result = (|| -> Result<PathBuf, String> {
-        extract_archive(archive_path, component.archive, &tmp_dir)
-            .map_err(|err| format!("component {name}: {err}"))?;
+        if component.archive == ArchiveKind::Raw {
+            let rel = component.paths.first().ok_or_else(|| {
+                format!("component {name} raw component is missing its declared path")
+            })?;
+            fs::create_dir_all(&tmp_dir)
+                .map_err(|err| format!("failed to create {}: {}", tmp_dir.display(), err))?;
+            let out_path = tmp_dir.join(rel);
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
+            }
+            fs::copy(archive_path, &out_path).map_err(|err| {
+                format!(
+                    "failed to install raw component {name} to {}: {err}",
+                    out_path.display()
+                )
+            })?;
+        } else {
+            extract_archive(archive_path, component.archive, &tmp_dir)
+                .map_err(|err| format!("component {name}: {err}"))?;
+        }
         for rel in &component.paths {
             let path = tmp_dir.join(rel);
             if !path.is_file() {
@@ -723,6 +745,7 @@ mod tests {
             sha256: hex_sha256(bytes),
             archive,
             paths: vec![path.to_string()],
+            required: true,
         }
     }
 
@@ -761,6 +784,52 @@ mod tests {
         let dest_zip = tmp.path().join("dest-zip");
         extract_archive(&zip_path, ArchiveKind::Zip, &dest_zip).unwrap();
         assert_eq!(fs::read(dest_zip.join("Sample.exe")).unwrap(), b"exe");
+    }
+
+    #[test]
+    fn raw_component_installs_verified_executable() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let bytes = b"#!/bin/sh\nexit 0\n";
+        let archive = tmp.path().join("iperf3-download");
+        fs::write(&archive, bytes).unwrap();
+        let comp = component("3.22.2", ArchiveKind::Raw, bytes, "iperf3");
+        let mut events = Vec::new();
+        let dir = install_from_archive(&layout, "iperf3", &comp, &archive, &mut |e| {
+            events.push(e)
+        })
+        .unwrap();
+        let exe = dir.join("iperf3");
+        assert_eq!(fs::read(&exe).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&exe).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        assert_eq!(installed_version(&layout, "iperf3"), Some("3.22.2".to_string()));
+        assert_eq!(
+            events.last(),
+            Some(&InstallEvent::Done {
+                component: "iperf3".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn raw_component_rejects_bad_hash() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout_for(&tmp);
+        let bytes = b"#!/bin/sh\nexit 0\n";
+        let archive = tmp.path().join("iperf3-download");
+        fs::write(&archive, bytes).unwrap();
+        let mut comp = component("3.22.2", ArchiveKind::Raw, bytes, "iperf3");
+        comp.sha256 = hex_sha256(b"different bytes");
+        let err = install_from_archive(&layout, "iperf3", &comp, &archive, &mut |_| {})
+            .unwrap_err();
+        assert!(err.to_lowercase().contains("sha256"), "error was: {err}");
+        assert!(!component_dir(&layout, "iperf3", "3.22.2").exists());
+        assert_eq!(installed_version(&layout, "iperf3"), None);
     }
 
     #[test]
@@ -1078,6 +1147,7 @@ mod tests {
             sha256: hex_sha256(&bytes),
             archive: ArchiveKind::Msi,
             paths: vec![],
+            required: true,
         };
         let mut events = Vec::new();
         let err =

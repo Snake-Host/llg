@@ -131,6 +131,10 @@ pub enum ActionOutcome {
     DiagnosticsExported(PathBuf),
 }
 
+fn deps_ready_from_rows(rows: &[DepRow]) -> bool {
+    !rows.is_empty() && rows.iter().filter(|dep| dep.required).all(|dep| dep.ready)
+}
+
 fn ensure_not_running(engine: &Engine) -> Result<(), String> {
     if engine.is_running() {
         Err("LLG is running. Stop LLG before changing settings.".to_string())
@@ -315,6 +319,7 @@ struct DepRow {
     installed: Option<String>,
     target: String,
     ready: bool,
+    required: bool,
 }
 
 enum WorkerMessage {
@@ -428,6 +433,7 @@ impl LlgApp {
                 installed: deps::installed_version(&self.layout, name),
                 target: component.version.clone(),
                 ready: deps::is_ready(&self.layout, name, component),
+                required: component.required,
             });
         }
         self.deps = rows;
@@ -545,7 +551,7 @@ impl LlgApp {
     }
 
     fn deps_ready(&self) -> bool {
-        !self.deps.is_empty() && self.deps.iter().all(|dep| dep.ready)
+        deps_ready_from_rows(&self.deps)
     }
 
     fn start_worker(&mut self, action: Action, ctx: &egui::Context) {
@@ -2091,6 +2097,30 @@ mod tests {
         )
         .unwrap();
         assert!(destination.is_file());
+    }
+
+    #[test]
+    fn optional_missing_dependency_does_not_block_ready_state() {
+        let rows = vec![
+            DepRow {
+                name: "sing-box".to_string(),
+                installed: Some("1.0".to_string()),
+                target: "1.0".to_string(),
+                ready: true,
+                required: true,
+            },
+            DepRow {
+                name: "iperf3".to_string(),
+                installed: None,
+                target: "3.22.2".to_string(),
+                ready: false,
+                required: false,
+            },
+        ];
+        assert!(deps_ready_from_rows(&rows));
+        let mut missing_required = rows.clone();
+        missing_required[0].ready = false;
+        assert!(!deps_ready_from_rows(&missing_required));
     }
 
     #[test]

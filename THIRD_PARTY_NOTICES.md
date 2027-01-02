@@ -15,11 +15,13 @@ Runtime dependencies for both platforms are pinned with SHA-256 hashes in
 | UDPspeeder (`speederv2`) | Downloaded at runtime from the upstream release (pinned in runtime manifest) | 20261202.0 | MIT | https://github.com/wangyu-/UDPspeeder |
 | Chromium Cronet / `libcronet.dll` | Shipped inside the sing-box archive downloaded at runtime on Windows | as distributed by that release | BSD-style | https://chromium.googlesource.com/chromium/src/+/main/LICENSE |
 | WireGuard for Windows | LLG downloads and silently installs the official MSI at runtime when missing (not redistributed by LLG) | 1.1.1 | GPL-2.0 | https://www.wireguard.com/install/ |
+| iperf3 | Downloaded at runtime for the Benchmarks tab (pinned in the embedded benchmark manifest) | 3.22.2 | BSD-3-Clause | https://github.com/esnet/iperf |
 
 License texts included in `licenses/`:
 
 - `licenses/sing-box-LICENSE.txt`
 - `licenses/UDPspeeder-MIT.md`
+- `licenses/iperf3-BSD-3-Clause.txt`
 - `licenses/Chromium-BSD.txt`
 - `licenses/egui-LICENSE-MIT.txt`
 - `licenses/egui-LICENSE-APACHE.txt`

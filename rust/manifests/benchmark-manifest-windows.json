@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "components": {
+    "iperf3": {
+      "version": "3.22.2",
+      "urls": [
+        "https://github.com/userdocs/iperf3-static/releases/download/3.22.2/iperf3-amd64-win.zip"
+      ],
+      "sha256": "2055f4f6db0868570ea5e5465c25209e3b481d382bcbd4bc99512ea831f5e2ef",
+      "archive": "zip",
+      "paths": [
+        "iperf3.exe"
+      ],
+      "required": false
+    }
+  }
+}
