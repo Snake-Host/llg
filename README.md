@@ -16,7 +16,7 @@ It ships a native Rust client for Linux and Windows. The self-hostable VPS serve
 - Runs the routing engine itself with `sing-box` TUN + process rules, `speederv2` for FEC, and **kernel WireGuard** on Windows (the `llg-wg` tunnel service). On Linux, `sing-box` uses a WireGuard endpoint to the local `speederv2` process.
 - Lets you tune upload (`C0..C7`) and download (`S0..S7`) FEC independently from the GUI — the shared footer has **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes** on every tab. Tier and app edits can be made while running, then applied with **Restart LLG** or undone with **Revert changes**.
 - Add or remove routed apps from the GUI (running-process picker or browse for executable) on Linux and Windows, matched by **Program name** or **Exact path**.
-- Splits the GUI into **Config** (default), **Applications**, **Traffic**, and **About** tabs. The **Traffic** tab shows live per-app upload/download before FEC, estimated after FEC from the measured tunnel ratio, and exact LLG tunnel totals. The version is shown in the window title, heading, and **About** tab, and by `llg --version`/`llg --help`.
+- Splits the GUI into **Config** (default), **Applications**, **Traffic**, **Benchmarks**, and **About** tabs. The **Traffic** tab shows live per-app upload/download before FEC, estimated after FEC from the measured tunnel ratio, and exact LLG tunnel totals. The **Benchmarks** tab runs `iperf3` speed, loss, and jitter tests Direct and Via LLG against your VPS while LLG is running. The version is shown in the window title, heading, and **About** tab, and by `llg --version`/`llg --help`.
 - Runs from one downloadable binary. The client downloads and verifies portable `speederv2` and `sing-box` into LLG's own folder; Windows also installs WireGuard for Windows and scoped firewall rules automatically. No profile database or external scripting runtime is needed.
 - Checks GitHub Releases for a newer stable LLG version on GUI startup and asks before updating; **Later** skips it for the session. LLG auto-update replaces only the LLG binary and keeps your config, settings, logs, and dependencies. **Check dependency updates** is separate: it fetches the independently updated per-platform runtime manifest and accepts only compatible patch updates in the tested line (for example `sing-box 1.14.11 -> 1.14.12`; `1.15.x` and older versions are ignored until a newer LLG release embeds the new line).
 - Passes `--disable-checksum` to client `speederv2` (alongside `--disable-obscure`) to save CPU/bandwidth; the server-side `speederv2` must also enable `--disable-checksum`.
@@ -73,6 +73,15 @@ Full tables and examples: [UDPspeeder FEC tiers](docs/fec-tiers.md).
 - **Windows:** Windows 10/11, an Administrator account (LLG requests UAC elevation for GUI/`run`/`setup`/`stop`; WireGuard for Windows is installed automatically when missing), internet on first run for downloads/installer.
 - **Server:** a VPS running the [LLG server stack](https://github.com/Snake-Host/llg-server) (wg-easy + UDPspeeder) or your own compatible server.
 - **Client config:** your own `wireguard.conf` with private key, address, peer public key, and endpoint.
+
+## Benchmarking
+
+The **Benchmarks** tab compares the path to your LLG VPS **Direct** and **Via LLG** (active WireGuard + UDPspeeder tunnel and FEC tier). It runs single-stream TCP upload/download throughput and UDP upload/download packet loss and jitter using a bundled, verified `iperf3` 3.22.2. Click **Set up benchmark support** if `iperf3` is not installed; start LLG to enable the comparison. Results stay in memory only and are not saved or uploaded.
+
+- The VPS must run the updated `llg-server` stack, which adds an `iperf3` server on TCP/UDP `5201` and caps every outer client flow at **100 Mbps upload and 100 Mbps download separately, including WireGuard/FEC/header overhead**.
+- Open **TCP `5201` and UDP `5201` inbound** on the VPS cloud firewall (IPv4 at minimum) for Direct tests. Tunneled tests use the WireGuard path and need no additional public port.
+- Benchmark tests target 95% of the cap for headroom: Direct TCP is capped at `95 Mbps`; Via LLG TCP/UDP payload is capped at `95 ÷ (N + 1)` Mbps for the active direction's `1:N` FEC tier. High tiers therefore show lower test rates; the tab displays the effective rates and warns when the cap leaves little test bandwidth.
+- Via LLG loss/jitter is measured after FEC, as routed game traffic sees it; throughput includes tunnel/FEC overhead. A missing/outdated server or busy endpoint shows an error instead of a misleading result.
 
 ## Documentation
 

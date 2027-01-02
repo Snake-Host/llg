@@ -78,7 +78,13 @@ The GUI process (or `llg run`) is the supervisor. Starting LLG runs timed stages
 
 ## Live traffic view
 
-The GUI has four tabs: **Config** (default), **Applications**, **Traffic**, and **About**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows. The window title, heading, and **About** tab show the LLG version.
+The GUI has five tabs: **Config** (default), **Applications**, **Traffic**, **Benchmarks**, and **About**. While LLG is running, the **Traffic** tab shows per-app upload and download rates before and after FEC, plus **Other routed** (routed connections not matched to a configured app) and **LLG total** rows. The window title, heading, and **About** tab show the LLG version.
+
+## Benchmarking
+
+The **Benchmarks** tab runs `iperf3` 3.22.2 (downloaded and SHA-256 verified on setup) against the VPS twice: **Direct** to the VPS public address and **Via LLG** through the active tunnel and FEC tier. Each path runs TCP upload/download and UDP upload/download tests; UDP tests report loss and jitter. The tests use one stream, a 1200-byte UDP payload (inside LLG's 1400-byte tunnel MTU), and a selectable 3/5/10-second duration (default 5 s; default UDP rate 10 Mbps, 1–100 Mbps).
+
+The VPS stack enforces a server-side **100 Mbps cap per outer client flow in each direction**, counting WireGuard, UDPspeeder FEC recovery packets, UDP/IP headers, and benchmark traffic on port `5201`. For benchmarks, LLG targets 95% of that cap for headroom: Direct TCP caps at 95 Mbps; Via LLG caps at `95 ÷ (N + 1)` Mbps for the active `C`/`S` tier's `1:N` FEC in each direction. UDP uses the same capped inner rate on both paths so loss/jitter compare equal offered load. This keeps high FEC tiers from flooding the connection/VPS and makes the displayed rates explainable. Results are shown in memory only; no history is written. Benchmarking requires the updated `llg-server` (public TCP/UDP `5201` open on the cloud firewall for Direct, `5201` on the WireGuard server address for tunnel tests) and LLG running for the Via LLG half.
 
 ## Updates
 

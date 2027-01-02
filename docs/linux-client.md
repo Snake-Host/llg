@@ -14,7 +14,7 @@ LLG on Linux is a small native graphical app (with a CLI fallback) that manages 
    You can also run it from your file manager.
 2. In the **LossLessGaming** window, click **Set up LLG**. LLG downloads the pinned dependencies and shows per-component progress. Internet is needed for this step.
 3. Click **Import wireguard.conf...** and pick your WireGuard config. If a `wireguard.conf` sits next to the executable, LLG offers to use it.
-4. The GUI has **Config** (default), **Applications**, **Traffic**, and **About** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates. The window title, heading, and **About** tab show the LLG version; `llg --version` reports it on the CLI.
+4. The GUI has **Config** (default), **Applications**, **Traffic**, **Benchmarks**, and **About** tabs. In **Config**, optionally choose your **Client (upload)** and **Server (download)** tiers under **Routing tier**; use the **Applications** tab to manage routed apps (see below). After starting, use the **Traffic** tab for live rates. The window title, heading, and **About** tab show the LLG version; `llg --version` reports it on the CLI.
 5. Click **Start LLG** in the shared footer. LLG validates the generated `sing-box` config, starts `speederv2` and `sing-box`, and route rules send only the selected apps through the tunnel. Click **Stop LLG** (or close the window) to stop everything.
 
 ## Where files live
@@ -71,6 +71,10 @@ The **About** tab shows the LLG version, platform/architecture, license summary,
 ## Traffic
 
 The **Traffic** tab shows live upload and download rates while LLG is running. Its table lists each configured app plus **Other routed** (routed traffic not matched to a configured app) and **LLG total**, with before-FEC and after-FEC columns. Per-app before-FEC values are exact; after-FEC values marked `*` are estimated from the measured LLG tunnel ratio and show `—` when that ratio is unavailable. **LLG total** is exact and includes tunnel/FEC overhead. When LLG is stopped the tab says to start LLG; after starting it shows **Measuring traffic...** until both sources report, and **Traffic measurement unavailable** if a source fails or becomes stale while LLG keeps running. Traffic statistics stay local and in memory only — they are not saved to disk or included in logs/diagnostics.
+
+## Benchmarks
+
+The **Benchmarks** tab compares Direct vs Via LLG against your VPS using bundled `iperf3` 3.22.2. It measures single-stream TCP upload/download throughput and UDP upload/download packet loss and jitter. You must import a config and start LLG to run it; click **Set up benchmark support** if `iperf3` is not installed. The updated `llg-server` stack is required, with TCP/UDP `5201` open inbound on the VPS cloud firewall for Direct tests (tunneled tests need no new public port). The server caps each outer client flow at 100 Mbps per direction including FEC/WireGuard overhead; LLG targets 95% of that cap, so effective Via LLG rates are `95 ÷ (N + 1)` Mbps for the active upload/download tier. Results are in memory only, and a cancel button stops a run without leaving `iperf3` running. Errors mention the VPS endpoint/port when the server is missing, outdated, or busy.
 
 ## Updating without wiping your settings
 

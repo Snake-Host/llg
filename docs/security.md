@@ -50,6 +50,10 @@ LLG self-update downloads only the platform binary and `SHA256SUMS` from LLG's G
 
 LLG passes `--disable-obscure --disable-checksum` to client `speederv2`. `--disable-checksum` disables UDPspeeder's CRC32 to save CPU and bandwidth; the VPS `speederv2` must also pass `--disable-checksum` or packets are dropped. WireGuard still authenticates and integrity-checks the tunneled traffic, but UDPspeeder itself will not drop packets on its own CRC mismatch.
 
+## Benchmarks
+
+The benchmark server on `llg-server` listens publicly on TCP/UDP `5201` (for Direct tests) and is unauthenticated. It is bounded by a server-side limit of 100 Mbps per outer client flow per direction (including FEC/WireGuard overhead) and a `1G` iperf3 safety limit; only open TCP/UDP `5201` on the VPS firewall if you need Direct comparison results. Tunneled benchmark traffic stays inside WireGuard and needs no additional public port. Benchmark results are kept in memory only and are not written to settings, logs, or diagnostics; failed-test log lines are redacted like other LLG logs.
+
 ## Rotating your WireGuard keys/config
 
 1. Generate a new client config on your server (for example in wg-easy) with a new key pair, or replace the peer/key in your existing config.

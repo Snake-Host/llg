@@ -24,7 +24,7 @@ You need your own WireGuard client config (a `.conf` file; any filename is accep
 
 > The footer is visible on every tab with **Start LLG**, **Stop LLG**, **Restart LLG**, and **Revert changes**. Tier and app changes can be made while LLG is running; click **Restart LLG** to apply them or **Revert changes** to undo them. Importing a WireGuard config still needs LLG stopped. Settings are saved atomically to `client/config/llg-settings.json`.
 >
-> The GUI has **Config**, **Applications**, **Traffic**, and **About** tabs. The version appears in the window title, heading, and **About** tab, and `--version`/`--help` report it in the CLI. On startup LLG checks for a newer stable LLG release and asks before updating; **Later** skips it for this session. **Check dependency updates** separately fetches the runtime manifest and accepts only compatible patch updates in the tested line (for example `1.14.11 -> 1.14.12`; `1.15.x` is ignored until a newer LLG release embeds it).
+> The GUI has **Config**, **Applications**, **Traffic**, **Benchmarks**, and **About** tabs. The version appears in the window title, heading, and **About** tab, and `--version`/`--help` report it in the CLI. On startup LLG checks for a newer stable LLG release and asks before updating; **Later** skips it for this session. **Check dependency updates** separately fetches the runtime manifest and accepts only compatible patch updates in the tested line (for example `1.14.11 -> 1.14.12`; `1.15.x` is ignored until a newer LLG release embeds it).
 
 > **TUN / WireGuard permissions:** LLG checks the installed `sing-box` binary for `CAP_NET_ADMIN`. If it is missing, LLG requests privilege escalation (pkexec, graphical sudo dialog, or terminal sudo prompt) to apply `setcap cap_net_admin=ep` to that exact binary (and checks again after dependency updates). If the prompt is unavailable or cancelled, LLG shows the manual command as a fallback — see [Troubleshooting](troubleshooting.md) and [Linux client](linux-client.md).
 
@@ -79,6 +79,10 @@ Start with **C0-S1** (the default) or **C0-S0** for the lightest setting. Upload
 - LLG update checks run in the background and stay quiet if offline/rate-limited; the **About** tab has **Check for LLG updates** to check on demand and show errors. If the folder containing the LLG executable is not writable, the update reports an error and leaves the current binary unchanged.
 - CLI: `llg diagnostics export [PATH]`.
 - Diagnostics stay local and are never uploaded automatically. Review the zip before sharing it; see [Security](security.md).
+
+## Benchmarking
+
+After setup and with LLG running, open **Benchmarks** and click **Run benchmark** (install `iperf3` with **Set up benchmark support** if prompted). It compares Direct vs Via LLG throughput, UDP loss, and jitter against your VPS. The server must run the updated `llg-server` stack with TCP/UDP `5201` open on its cloud firewall for Direct tests; no extra public port is needed for tunnel tests. The VPS caps each client at 100 Mbps per direction including FEC, so LLG targets 95% of that cap and shows reduced effective rates at higher FEC tiers. Results are in memory only.
 
 ## Next steps
 
