@@ -7,6 +7,7 @@ mod logging;
 mod manifest;
 mod ops;
 mod platform;
+mod presets;
 mod settings;
 mod singbox_config;
 mod tiers;
