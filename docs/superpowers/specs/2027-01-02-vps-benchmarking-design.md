@@ -1,7 +1,28 @@
 # VPS benchmarking (direct vs LLG) and per-client bandwidth cap — design
 
 Date: 2027-01-02
-Status: proposed, builder-reviewed, awaiting approval
+Status: implemented and tested; amended below for WireGuard-only manual-ladder benchmarking
+
+## Amendment — WireGuard-only authenticated endpoint and manual tier ladder
+
+The `iperf3` endpoint is no longer publicly accessible: `llg-server` publishes
+no host port for `5201`, binds `iperf3` only to the WireGuard server address
+(`10.6.0.1:5201`), and clients reach it only through their authenticated
+WireGuard tunnel. TCP/UDP `5201` stays closed on the public cloud firewall.
+
+The Direct-vs-Via-LLG comparison is therefore replaced by a tunnel-only
+**manual tier ladder**:
+
+- Benchmark only the active/applied tunnel tier; pending tier edits require
+  **Restart LLG** before running.
+- Start at `C0-S0` as the no-FEC baseline, then raise tiers, restart LLG, and
+  rerun. Results accumulate in memory for the session keyed by `Cx-Sy`, with a
+  **Clear results** action.
+- Each run performs 4 tests (TCP upload/download then UDP upload/download).
+  UDP still targets 95% of that tier's measured TCP throughput per direction,
+  bounded by the UDP max-rate ceiling and tier/server cap.
+- Server per-client 100 Mbps outer caps remain in place (including FEC), and
+  the limiter/iperf3 topology simplification remains as implemented.
 
 ## Intent and why
 
