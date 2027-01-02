@@ -1,4 +1,5 @@
 mod assets;
+mod benchmark;
 mod deps;
 mod diagnostics;
 mod engine;
