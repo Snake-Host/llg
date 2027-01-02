@@ -3,11 +3,19 @@
 
 use crate::assets::{self, Layout};
 use crate::deps;
+use crate::logging;
 use crate::manifest::Manifest;
+use crate::ops;
 use crate::settings::Tier;
 use crate::wgconfig::WgConfig;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub(crate) const BENCHMARK_PORT: u16 = 5201;
 pub(crate) const CLIENT_CAP_MBPS: f64 = 100.0;
@@ -271,6 +279,328 @@ pub(crate) fn stage_iperf3(layout: &Layout, manifest: &Manifest) -> Result<Stage
     Ok(StagedIperf3 { direct, tunnel })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Metric {
+    UploadTcp,
+    DownloadTcp,
+    UploadLoss,
+    UploadJitter,
+    DownloadLoss,
+    DownloadJitter,
+}
+
+impl Metric {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Metric::UploadTcp => "Upload (TCP)",
+            Metric::DownloadTcp => "Download (TCP)",
+            Metric::UploadLoss => "Upload loss (UDP)",
+            Metric::UploadJitter => "Upload jitter",
+            Metric::DownloadLoss => "Download loss",
+            Metric::DownloadJitter => "Download jitter",
+        }
+    }
+
+    pub(crate) fn unit(self) -> &'static str {
+        match self {
+            Metric::UploadTcp | Metric::DownloadTcp => "Mbps",
+            Metric::UploadLoss | Metric::DownloadLoss => "%",
+            Metric::UploadJitter | Metric::DownloadJitter => "ms",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BenchmarkReport {
+    pub tier: Tier,
+    pub effective_udp_upload_mbps: f64,
+    pub effective_udp_download_mbps: f64,
+    pub direct: BTreeMap<Metric, Result<f64, String>>,
+    pub llg: BTreeMap<Metric, Result<f64, String>>,
+}
+
+impl BenchmarkReport {
+    pub(crate) fn path_results(&self, path: Path) -> &BTreeMap<Metric, Result<f64, String>> {
+        match path {
+            Path::Direct => &self.direct,
+            Path::Llg => &self.llg,
+        }
+    }
+}
+
+fn execute_suite(
+    tier: Tier,
+    options: &BenchmarkOptions,
+    query: &mut dyn FnMut(Path, TestKind, Direction, f64) -> Result<String, String>,
+    progress: &mut dyn FnMut(String),
+) -> BenchmarkReport {
+    let effective_udp_upload_mbps = udp_rate_mbps(options.udp_rate_mbps, &tier, Direction::Upload);
+    let effective_udp_download_mbps =
+        udp_rate_mbps(options.udp_rate_mbps, &tier, Direction::Download);
+    let tests = [
+        (Path::Direct, TestKind::TcpThroughput, Direction::Upload),
+        (Path::Direct, TestKind::TcpThroughput, Direction::Download),
+        (Path::Direct, TestKind::UdpLossJitter, Direction::Upload),
+        (Path::Direct, TestKind::UdpLossJitter, Direction::Download),
+        (Path::Llg, TestKind::TcpThroughput, Direction::Upload),
+        (Path::Llg, TestKind::TcpThroughput, Direction::Download),
+        (Path::Llg, TestKind::UdpLossJitter, Direction::Upload),
+        (Path::Llg, TestKind::UdpLossJitter, Direction::Download),
+    ];
+    let mut direct = BTreeMap::new();
+    let mut llg = BTreeMap::new();
+    for (index, (path, kind, direction)) in tests.iter().copied().enumerate() {
+        let path_label = match path {
+            Path::Direct => "Direct",
+            Path::Llg => "Via LLG",
+        };
+        let kind_label = match kind {
+            TestKind::TcpThroughput => "TCP",
+            TestKind::UdpLossJitter => "UDP",
+        };
+        progress(format!(
+            "Running {} of 8: {} — {} {}",
+            index + 1,
+            path_label,
+            kind_label,
+            direction.label()
+        ));
+        let rate = match kind {
+            TestKind::TcpThroughput => payload_cap_mbps(&tier, path, direction),
+            TestKind::UdpLossJitter => match direction {
+                Direction::Upload => effective_udp_upload_mbps,
+                Direction::Download => effective_udp_download_mbps,
+            },
+        };
+        let raw = query(path, kind, direction, rate);
+        let target = match path {
+            Path::Direct => &mut direct,
+            Path::Llg => &mut llg,
+        };
+        match kind {
+            TestKind::TcpThroughput => {
+                let metric = match direction {
+                    Direction::Upload => Metric::UploadTcp,
+                    Direction::Download => Metric::DownloadTcp,
+                };
+                let outcome = match raw {
+                    Ok(json) => parse_tcp_result(&json, direction),
+                    Err(err) => Err(err),
+                };
+                target.insert(metric, outcome);
+            }
+            TestKind::UdpLossJitter => {
+                let outcome = match raw {
+                    Ok(json) => parse_udp_result(&json),
+                    Err(err) => Err(err),
+                };
+                let (loss_metric, jitter_metric) = match direction {
+                    Direction::Upload => (Metric::UploadLoss, Metric::UploadJitter),
+                    Direction::Download => (Metric::DownloadLoss, Metric::DownloadJitter),
+                };
+                match outcome {
+                    Ok(udp) => {
+                        target.insert(loss_metric, Ok(udp.loss_percent));
+                        target.insert(jitter_metric, Ok(udp.jitter_ms));
+                    }
+                    Err(err) => {
+                        target.insert(loss_metric, Err(err.clone()));
+                        target.insert(jitter_metric, Err(err));
+                    }
+                }
+            }
+        }
+    }
+    BenchmarkReport {
+        tier,
+        effective_udp_upload_mbps,
+        effective_udp_download_mbps,
+        direct,
+        llg,
+    }
+}
+
+fn truncated(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= limit {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(limit).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn run_iperf3(
+    program: &FsPath,
+    args: &[String],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Benchmark canceled.".to_string());
+    }
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("failed to start {}: {err}", program.display()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "failed to capture iperf3 stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "failed to capture iperf3 stderr".to_string())?;
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = stdout;
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = stderr;
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err("Benchmark canceled.".to_string());
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(format!(
+                        "iperf3 timed out after {} seconds",
+                        timeout.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("failed waiting for iperf3: {err}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    let stdout_text = String::from_utf8_lossy(&stdout).to_string();
+    let stderr_text = String::from_utf8_lossy(&stderr).to_string();
+    if !status.success() {
+        let detail = if !stderr_text.trim().is_empty() {
+            stderr_text
+        } else if !stdout_text.trim().is_empty() {
+            stdout_text
+        } else {
+            format!("exit status {status}")
+        };
+        return Err(format!("iperf3 failed: {}", truncated(&detail, 300)));
+    }
+    if stdout_text.trim().is_empty() {
+        return Err(format!(
+            "iperf3 produced no JSON output: {}",
+            truncated(&stderr_text, 300)
+        ));
+    }
+    Ok(stdout_text)
+}
+
+pub(crate) fn run_comparison(
+    layout: &Layout,
+    manifest: &Manifest,
+    tier: Tier,
+    options: &BenchmarkOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(String),
+) -> Result<BenchmarkReport, String> {
+    options.validate()?;
+    let wg = ops::config_summary(layout)
+        .ok_or_else(|| "Import a WireGuard config before running a benchmark.".to_string())?;
+    let direct_target = Target {
+        host: wg.resolve_vps_addr(),
+        port: BENCHMARK_PORT,
+    };
+    let tunnel_target = Target {
+        host: server_wireguard_addr(&wg)?,
+        port: BENCHMARK_PORT,
+    };
+    let staged = stage_iperf3(layout, manifest)?;
+    let timeout = Duration::from_secs(options.duration_secs as u64 + 10);
+    let report = execute_suite(
+        tier,
+        options,
+        &mut |path, kind, direction, rate| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Benchmark canceled.".to_string());
+            }
+            let (exe, target) = match path {
+                Path::Direct => (&staged.direct, &direct_target),
+                Path::Llg => (&staged.tunnel, &tunnel_target),
+            };
+            let args = build_iperf_args(
+                target,
+                kind,
+                direction,
+                options.duration_secs,
+                rate,
+            );
+            let result = run_iperf3(exe, &args, timeout, cancel);
+            if let Err(err) = &result {
+                if err != "Benchmark canceled." {
+                    logging::log_component_line(
+                        layout,
+                        "llg",
+                        &format!(
+                            "benchmark test {} {} {} failed: {}",
+                            match path {
+                                Path::Direct => "direct",
+                                Path::Llg => "llg",
+                            },
+                            match kind {
+                                TestKind::TcpThroughput => "tcp",
+                                TestKind::UdpLossJitter => "udp",
+                            },
+                            direction.label(),
+                            err
+                        ),
+                    );
+                }
+            }
+            result
+        },
+        progress,
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Benchmark canceled.".to_string());
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +803,167 @@ mod tests {
             )]),
         };
         let err = stage_iperf3(&layout, &manifest).err().unwrap();
+        assert!(err.to_lowercase().contains("iperf3"), "error was: {err}");
+    }
+
+    #[test]
+    fn execute_suite_populates_all_metrics_and_clamps_rates() {
+        let tier = Tier { client: 0, server: 1 };
+        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 100.0 };
+        let mut calls: Vec<(Path, TestKind, Direction, f64)> = Vec::new();
+        let report = execute_suite(
+            tier,
+            &options,
+            &mut |path, kind, direction, rate| {
+                calls.push((path, kind, direction, rate));
+                match kind {
+                    TestKind::TcpThroughput => Ok(format!(
+                        r#"{{"end":{{"sum_received":{{"bits_per_second":{}}}}}}}"#,
+                        rate * 1_000_000.0
+                    )),
+                    TestKind::UdpLossJitter => {
+                        Ok(r#"{"end":{"sum":{"jitter_ms":1.5,"lost_percent":2.0,"packets":100}}}"#.to_string())
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+        assert_eq!(report.tier, tier);
+        assert_eq!(report.effective_udp_upload_mbps, 95.0);
+        assert_eq!(report.effective_udp_download_mbps, 47.5);
+        assert_eq!(report.direct[&Metric::UploadTcp].as_ref().unwrap(), &95.0);
+        assert_eq!(report.direct[&Metric::DownloadTcp].as_ref().unwrap(), &95.0);
+        assert_eq!(report.llg[&Metric::UploadTcp].as_ref().unwrap(), &95.0);
+        assert_eq!(report.llg[&Metric::DownloadTcp].as_ref().unwrap(), &47.5);
+        for path in [&report.direct, &report.llg] {
+            assert_eq!(path[&Metric::UploadLoss].as_ref().unwrap(), &2.0);
+            assert_eq!(path[&Metric::UploadJitter].as_ref().unwrap(), &1.5);
+            assert_eq!(path[&Metric::DownloadLoss].as_ref().unwrap(), &2.0);
+            assert_eq!(path[&Metric::DownloadJitter].as_ref().unwrap(), &1.5);
+        }
+        assert_eq!(calls.len(), 8);
+        assert_eq!(calls[0], (Path::Direct, TestKind::TcpThroughput, Direction::Upload, 95.0));
+        assert_eq!(calls[1], (Path::Direct, TestKind::TcpThroughput, Direction::Download, 95.0));
+        assert_eq!(calls[2], (Path::Direct, TestKind::UdpLossJitter, Direction::Upload, 95.0));
+        assert_eq!(calls[3], (Path::Direct, TestKind::UdpLossJitter, Direction::Download, 47.5));
+        assert_eq!(calls[4], (Path::Llg, TestKind::TcpThroughput, Direction::Upload, 95.0));
+        assert_eq!(calls[5], (Path::Llg, TestKind::TcpThroughput, Direction::Download, 47.5));
+        assert_eq!(calls[6], (Path::Llg, TestKind::UdpLossJitter, Direction::Upload, 95.0));
+        assert_eq!(calls[7], (Path::Llg, TestKind::UdpLossJitter, Direction::Download, 47.5));
+    }
+
+    #[test]
+    fn execute_suite_isolates_one_failed_udp_run_and_continues() {
+        let tier = Tier { client: 3, server: 3 };
+        let options = BenchmarkOptions { duration_secs: 3, udp_rate_mbps: 100.0 };
+        let mut calls = 0;
+        let report = execute_suite(
+            tier,
+            &options,
+            &mut |path, kind, direction, rate| {
+                calls += 1;
+                if path == Path::Direct
+                    && kind == TestKind::UdpLossJitter
+                    && direction == Direction::Upload
+                {
+                    return Err("server busy".to_string());
+                }
+                match kind {
+                    TestKind::TcpThroughput => Ok(format!(
+                        r#"{{"end":{{"sum_received":{{"bits_per_second":{}}}}}}}"#,
+                        rate * 1_000_000.0
+                    )),
+                    TestKind::UdpLossJitter => {
+                        Ok(r#"{"end":{"sum":{"jitter_ms":1.0,"lost_percent":0.0,"packets":100}}}"#.to_string())
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+        assert_eq!(calls, 8);
+        assert_eq!(report.direct[&Metric::UploadLoss], Err("server busy".to_string()));
+        assert_eq!(report.direct[&Metric::UploadJitter], Err("server busy".to_string()));
+        assert!(report.direct[&Metric::DownloadLoss].is_ok());
+        assert!(report.llg[&Metric::UploadLoss].is_ok());
+        assert!(report.llg[&Metric::UploadTcp].is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_kills_child_and_reports_timeout() {
+        let start = std::time::Instant::now();
+        let err = run_iperf3(
+            std::path::Path::new("/bin/sleep"),
+            &["5".to_string()],
+            std::time::Duration::from_millis(100),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "error was: {err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_child_quickly() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cancel_thread.store(true, Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        let err = run_iperf3(
+            std::path::Path::new("/bin/sleep"),
+            &["5".to_string()],
+            std::time::Duration::from_secs(5),
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Benchmark canceled.");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn run_comparison_reports_missing_config_and_dependency() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let layout = crate::assets::Layout::new(tmp.path().join("home"));
+        let manifest = crate::manifest::Manifest {
+            schema: 1,
+            components: std::collections::BTreeMap::new(),
+        };
+        let options = BenchmarkOptions { duration_secs: 5, udp_rate_mbps: 10.0 };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let err = run_comparison(
+            &layout,
+            &manifest,
+            Tier { client: 0, server: 1 },
+            &options,
+            &cancel,
+            &mut |_| {},
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_lowercase().contains("config"), "error was: {err}");
+
+        std::fs::create_dir_all(&layout.config_dir).unwrap();
+        std::fs::write(
+            layout.wireguard_conf(),
+            "[Interface]\nPrivateKey = priv\nAddress = 10.6.0.2/32\n[Peer]\nPublicKey = pub\nEndpoint = 203.0.113.10:33820\n",
+        )
+        .unwrap();
+        let err = run_comparison(
+            &layout,
+            &manifest,
+            Tier { client: 0, server: 1 },
+            &options,
+            &cancel,
+            &mut |_| {},
+        )
+        .err()
+        .unwrap();
         assert!(err.to_lowercase().contains("iperf3"), "error was: {err}");
     }
 
